@@ -12,7 +12,7 @@
 - 使用的仿真软件和版本：modelsim+vivado
 - 新建并运行了 tb/hello.sv，probe_t1.sv。
 - 运行结果：出现 HELLO_PASS/T1_PASS
-- 波形检查：[时钟周期为 10 ns／尚未检查]。
+- 波形检查：尚未检查。
 
 ## 今天理解的概念
 
@@ -22,10 +22,26 @@
 
 目前这是我的初步理解。
 
+## 需要掌握知识
+### VIVADO命令行指令
+- xvlog 编译/解析.v .sv源文件
+``` 
+xvlog [-work {worklib}] {file1.v} {file2.v}    #未用-work指定库时用默认的work库
+xvlog -sv file1.v file2.sv
+```  
+
+- xelab 细化（elaboration）并生成可执行快照
+```
+xelab [lib1.]{top1}  [lib2.]{top2} [-s {top}] #细化并生成名为{top}的可执行快照
+```
+
+- xsim 运行仿真
+```
+xsim {top} [-R]/[-gui] #运行并自动结束/打开交互式仿真GUI
+```
 ## 遇到的问题
 
 VScode里面digital-ide自带的仿真插件用的是icarus但我没下，图省事直接把相应仿真按钮映射到了vivado上面会调用xsim
 
 ## 下一步
 
-[例如：补看时钟波形，确认周期为 10 ns。]

@@ -30,4 +30,7 @@ ucli.key
 # 操作系统临时文件
 Thumbs.db
 .DS_Store
+
+#仿真插件产生的文件
 digital-ide-xsim-patch/
+.digital-ide/
