@@ -114,11 +114,22 @@ module axi_lite_regs (
             if(aw_full && w_full && !BVALID) begin
                 case (awaddr_q)
                     8'h00:begin
-                        ctrl_q <= wdata_q;
+                        for (int i = 0; i < 4; i++)
+                            if (wstrb_q[i])
+                                ctrl_q[i*8 +: 8] <= wdata_q[i*8 +: 8];
                         BRESP <= 2'b00;
                     end
                     8'h04:begin
-                        scratch_q <= wdata_q;
+                        for (int i = 0; i < 4; i++)
+                            if (wstrb_q[i])
+                                 scratch_q[i*8 +: 8] <= wdata_q[i*8 +: 8];
+                        BRESP <= 2'b00;
+                    end
+                    8'h0C:begin
+                        for(int i=0;i<4;i++)
+                            if(wstrb_q[i])
+                                flags_q[i*8 +:8]<=
+                                    flags_q[i*8 +: 8] &~wdata_q[i*8 +:8];
                         BRESP <= 2'b00;
                     end
                     default:begin

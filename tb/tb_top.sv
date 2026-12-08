@@ -180,8 +180,12 @@ module tb_top;
             AWPROT = 3'b000;
             AWVALID = 1'b1;
 
-            do @(posedge clk);
-            while(!(AWVALID===1'b1 && AWREADY === 1'b1));
+            do begin
+            @(posedge clk);
+            // if (AWVALID === 1'b1 && AWREADY === 1'b1)
+            //      $display("AW_ACCEPT t=%0t AWADDR=%h awaddr_q(before)=%h",
+            //      $time, AWADDR, uut.awaddr_q);
+            end while (!(AWVALID === 1'b1 && AWREADY === 1'b1));
             @(negedge clk);
             AWVALID = 1'b0;
         end
@@ -251,6 +255,18 @@ module tb_top;
         end
     endtask
 
+    //写操作检查
+    task automatic write_and_check(input [7:0]  addr,input [31:0] data,input [3:0]  strb,input [1:0]  expected_resp);
+        begin
+            fork
+                send_aw(addr);
+                send_w(data, strb);
+            join
+
+            check_b_response(expected_resp);
+        end
+    endtask
+
     initial begin
         clk = 1'b0;
         reset = 1'b1;
@@ -265,7 +281,7 @@ module tb_top;
         ARPROT = 0;
         ARVALID = 0;
         RREADY = 0;
-
+    //#region D9
         #12;
         reset = 1'b0;
         #1;
@@ -287,6 +303,9 @@ module tb_top;
         end
 
         $display("D9_RESET_PASS");
+    //#endregion
+
+    //#region D10
         read_and_check(8'h00,32'h00000000, RESP_OKAY);
         read_and_check(8'h04,32'h00000000, RESP_OKAY);
         read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
@@ -298,7 +317,9 @@ module tb_top;
         read_stall_check();
         read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
         $display("D10_READ_PASS");
+    //#endregion
 
+    //#region D11
         send_aw(8'h04);
         if(uut.aw_full !== 1'b1 ||uut.awaddr_q !== 8'h04 || AWREADY !==1'b0 ||uut.w_full !== 1'b0 || WREADY !==1'b1)
             $fatal(1,"AW_FIRST_FAIL:buffer state incorrect");
@@ -364,7 +385,9 @@ module tb_top;
         check_b_response(RESP_OKAY);
         read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
         $display("D11_AW_FIRST_PASS");
+    //#endregion
 
+    //#region D12
         fork
         send_aw(8'h00);
         send_w(32'h5555AAAA, 4'b1111);
@@ -373,7 +396,52 @@ module tb_top;
         read_and_check(8'h00, 32'h5555AAAA, RESP_OKAY);
 
         $display("D12_WRITE_PASS");
-    
+    //#endregion
+
+    //#region D13
+        reset_dut();
+        send_aw(8'h04);
+        send_w(32'h11223344, 4'b0000);
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h04, 32'h00000000, RESP_OKAY);
+        send_aw(8'h04);
+        send_w(32'hAABBCCDD, 4'b0101);
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h04, 32'h00BB00DD, RESP_OKAY);
+
+        send_aw(8'h0C);
+        send_w(32'h00000005, 4'b1111);
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+        send_aw(8'h0C);
+        send_w(32'h00000000, 4'b1111);
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+        reset_dut();
+        send_aw(8'h0C);
+        send_w(32'hFFFFFFFF, 4'b0000);
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
+        //ID只读测试
+        send_aw(8'h08);
+        send_w(32'h00000000, 4'b1111);
+        check_b_response(RESP_SLVERR);
+        read_and_check(8'h08,32'hA1B2C3D4, RESP_OKAY);
+        reset_dut();
+        // 非法写，预期错误响应
+        send_aw(8'h10);
+        send_w(32'h00000001, 4'b0000);
+        check_b_response(RESP_SLVERR);
+        send_aw(8'h01);
+        send_w(32'h00000001, 4'b0000);
+        check_b_response(RESP_SLVERR);
+        // 中间不能复位：验证下一笔成功响应不会沿用旧错误
+        send_aw(8'h0C);
+        send_w(32'h00000005, 4'b1111);
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+        $display("D13_WRITE_PASS");
+    //#endregion
         $finish;
     end
 
