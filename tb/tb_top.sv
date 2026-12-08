@@ -174,18 +174,26 @@ module tb_top;
 
     //发送写地址
     task automatic send_aw(input[7:0] addr);
+        integer wait_cycles;
         begin
             @(negedge clk);
             AWADDR = addr;
             AWPROT = 3'b000;
             AWVALID = 1'b1;
 
-            do begin
+            wait_cycles = 0;
             @(posedge clk);
-            // if (AWVALID === 1'b1 && AWREADY === 1'b1)
-            //      $display("AW_ACCEPT t=%0t AWADDR=%h awaddr_q(before)=%h",
-            //      $time, AWADDR, uut.awaddr_q);
-            end while (!(AWVALID === 1'b1 && AWREADY === 1'b1));
+            while (!(AWVALID === 1'b1 &&
+                 AWREADY === 1'b1)) begin
+
+                wait_cycles = wait_cycles + 1;
+
+                if (wait_cycles >= 100)
+                    $fatal(1,
+                        "AW_TIMEOUT addr=%h time=%0t",
+                        addr, $time);
+                @(posedge clk);
+            end
             @(negedge clk);
             AWVALID = 1'b0;
         end
@@ -193,14 +201,26 @@ module tb_top;
 
     //发送写数据
     task automatic send_w(input[31:0] data, input[3:0] strb);
+        integer wait_cycles;
         begin
             @(negedge clk);
             WDATA = data;
             WSTRB = strb;
             WVALID = 1'b1;
 
-            do @(posedge clk);
-            while(!(WVALID===1'b1 && WREADY === 1'b1));
+            wait_cycles = 0;
+            @(posedge clk);
+            while (!(WVALID === 1'b1 &&
+                 WREADY === 1'b1)) begin
+
+                wait_cycles = wait_cycles + 1;
+
+                if (wait_cycles >= 100)
+                    $fatal(1,
+                        "W_TIMEOUT data=%h strb=%h time=%0t",
+                        data, strb, $time);
+                @(posedge clk);
+            end
             @(negedge clk);
             WVALID = 1'b0;
         end
@@ -261,6 +281,35 @@ module tb_top;
             fork
                 send_aw(addr);
                 send_w(data, strb);
+            join
+
+            check_b_response(expected_resp);
+        end
+    endtask
+
+    //带有写通道可控制delay的写操作检查
+    task automatic write_with_delay(
+        input [7:0]  addr,
+        input [31:0] data,
+        input [3:0]  strb,
+        input integer aw_delay,
+        input integer w_delay,
+        input [1:0]  expected_resp
+    );
+        begin
+            if (aw_delay < 0 || w_delay < 0)
+                $fatal(1, "DRIVER_FAIL: negative delay");
+
+            fork
+                begin
+                    repeat (aw_delay) @(negedge clk);
+                    send_aw(addr);
+                end
+
+                begin
+                    repeat (w_delay) @(negedge clk);
+                    send_w(data, strb);
+                end
             join
 
             check_b_response(expected_resp);
@@ -442,6 +491,17 @@ module tb_top;
         read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
         $display("D13_WRITE_PASS");
     //#endregion
+
+    //#region D15
+        write_with_delay(8'h04,32'h11223344,4'b1111, 0, 5, RESP_OKAY);
+        read_and_check(8'h04, 32'h11223344, RESP_OKAY);
+        write_with_delay(8'h04,32'h55667788,4'b1111, 5, 0, RESP_OKAY);
+        read_and_check(8'h04, 32'h55667788, RESP_OKAY);
+        write_with_delay(8'h04,32'hAABBCCDD,4'b1111, 0, 0, RESP_OKAY);
+        read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
+        $display("D15_WRITE_DELAY_PASS");
+    //#endregion
+
         $finish;
     end
 
