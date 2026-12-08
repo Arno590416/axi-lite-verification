@@ -56,8 +56,27 @@ module tb_top;
         .RREADY(RREADY)
     );
     always #5 clk = ~clk;
+    localparam [1:0] RESP_OKAY = 2'b00;
+    localparam [1:0] RESP_SLVERR = 2'b10;
 
-    task check_idle_reset;
+    //暂时手动复位
+    task automatic reset_dut;
+        begin
+            @(negedge clk);
+            AWVALID = 1'b0;
+            WVALID  = 1'b0;
+            ARVALID = 1'b0;
+            BREADY  = 1'b0;
+            RREADY  = 1'b0;
+            reset   = 1'b0;
+
+            repeat (2) @(negedge clk);
+            reset = 1'b1;
+        end
+    endtask
+
+    //检查复位后寄存器的初始值
+    task automatic check_idle_reset;
         begin
             if (uut.flags_q !== 32'hF)
                 $fatal(1, "FLAGS reset value incorrect");
@@ -68,14 +87,12 @@ module tb_top;
             if (BVALID !== 1'b0)
                 $fatal(1, "BVALID reset value incorrect");
             if (RVALID !== 1'b0)
-                $fatal(1, "RVALID reset value incorrect");
-            
+                $fatal(1, "RVALID reset value incorrect"); 
         end
     endtask
-    localparam [1:0] RESP_OKAY = 2'b00;
-    localparam [1:0] RESP_SLVERR = 2'b10;
 
-    task read_and_check(
+    //读操作检查
+    task automatic read_and_check(
         input [7:0] addr,
         input [31:0] expected_data,
         input [1:0] expected_resp
@@ -83,6 +100,7 @@ module tb_top;
         begin
             @(negedge clk);
             ARADDR = addr;
+            ARPROT = 3'b000;
             ARVALID = 1'b1;
             RREADY = 1'b1;
 
@@ -110,10 +128,12 @@ module tb_top;
         end
     endtask
 
-    task read_stall_check;
+    //带有读通道STALL的读操作检查
+    task automatic read_stall_check;
         begin
             @(negedge clk);
             ARADDR = 8'h08;
+            ARPROT = 3'b000;
             ARVALID = 1'b1;
             RREADY =1'b0;
 
@@ -149,6 +169,85 @@ module tb_top;
             if(RVALID!== 1'b0)
                 $fatal(1,"STALL_FAIL:RVALID did not drop after handshake");
             $display("READ_STALL_PASS");
+        end
+    endtask
+
+    //发送写地址
+    task automatic send_aw(input[7:0] addr);
+        begin
+            @(negedge clk);
+            AWADDR = addr;
+            AWPROT = 3'b000;
+            AWVALID = 1'b1;
+
+            do @(posedge clk);
+            while(!(AWVALID===1'b1 && AWREADY === 1'b1));
+            @(negedge clk);
+            AWVALID = 1'b0;
+        end
+    endtask
+
+    //发送写数据
+    task automatic send_w(input[31:0] data, input[3:0] strb);
+        begin
+            @(negedge clk);
+            WDATA = data;
+            WSTRB = strb;
+            WVALID = 1'b1;
+
+            do @(posedge clk);
+            while(!(WVALID===1'b1 && WREADY === 1'b1));
+            @(negedge clk);
+            WVALID = 1'b0;
+        end
+    endtask
+
+    //检查并接收写响应
+    task automatic check_b_response(input [1:0] expected_resp);
+        begin
+        // 调用本任务前，BREADY 应保持为 0
+        do @(posedge clk);
+        while (BVALID !== 1'b1);
+
+        // 故意不接收，连续观察 5 个下降沿
+        repeat (5) begin
+            @(negedge clk);
+
+            if (BVALID !== 1'b1)
+                $fatal(1, "B_STALL_FAIL: BVALID dropped");
+
+            if (BRESP !== expected_resp)
+                $fatal(1,
+                    "B_STALL_FAIL: actual=%b expected=%b",
+                    BRESP, expected_resp);
+
+            if (AWREADY !== 1'b0 ||
+                WREADY  !== 1'b0)
+                $fatal(1,
+                    "B_STALL_FAIL: accepted new write");
+        end
+
+        // 当前处于下降沿，开始允许接收
+        BREADY = 1'b1;
+
+        // 检查真正握手时的响应
+        @(posedge clk);
+        if (BVALID !== 1'b1 ||
+            BRESP  !== expected_resp)
+            $fatal(1, "B_RESPONSE_FAIL");
+
+        // 等 DUT 更新后检查响应已撤销
+        @(negedge clk);
+        BREADY = 1'b0;
+
+        if (BVALID !== 1'b0)
+            $fatal(1, "B_RESPONSE_FAIL: BVALID not cleared");
+
+        if (AWREADY !== 1'b1 ||
+            WREADY  !== 1'b1)
+            $fatal(1, "B_RESPONSE_FAIL: not ready again");
+
+        $display("B_RESPONSE_PASS");
         end
     endtask
 
@@ -199,11 +298,87 @@ module tb_top;
         read_stall_check();
         read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
         $display("D10_READ_PASS");
+
+        send_aw(8'h04);
+        if(uut.aw_full !== 1'b1 ||uut.awaddr_q !== 8'h04 || AWREADY !==1'b0 ||uut.w_full !== 1'b0 || WREADY !==1'b1)
+            $fatal(1,"AW_FIRST_FAIL:buffer state incorrect");
+        repeat(5) begin
+            @(posedge clk);
+            #1;
+            if(BVALID !==1'b0)
+                $fatal(1,"AW_FIRST_FAIL:premature response");
+            if(uut.awaddr_q !== 8'h04)
+                $fatal(1,"AW_FIRST_FAIL:address changed");
+            if(uut.scratch_q !== 32'h0)
+                $fatal(1,"AW_FIRST_FAIL:premature register write");
+        end
+        send_w(32'h12345678, 4'b1111);
+        if(uut.aw_full !== 1'b1 ||
+           uut.w_full !== 1'b1 || 
+           uut.awaddr_q !== 8'h04 ||
+           uut.wdata_q !== 32'h12345678 ||
+           uut.wstrb_q !== 4'b1111 )
+           $fatal(1,"AW_FIRST_FAIL:saved payload incorrect");
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h04, 32'h12345678, RESP_OKAY);
+        reset_dut();
+        send_w(32'h87654321, 4'b1111);
+        if(uut.w_full !== 1'b1 || uut.wdata_q !== 32'h87654321 || uut.wstrb_q !== 4'b1111||AWREADY !== 1'b1||
+           WREADY !== 1'b0||uut.aw_full !== 1'b0)
+            $fatal(1,"W_FIRST_FAIL:buffer state incorrect");
+        repeat(5) begin
+            @(posedge clk);
+            #1;
+            if(BVALID !==1'b0)
+                $fatal(1,"W_FIRST_FAIL:premature response");
+            if(uut.wstrb_q !== 4'b1111)
+                $fatal(1,"W_FIRST_FAIL:strobe changed");
+            if(uut.wdata_q !== 32'h87654321)
+                $fatal(1,"W_FIRST_FAIL:data changed");
+            if(uut.scratch_q !== 32'h0)
+                $fatal(1,"W_FIRST_FAIL:premature register write");
+        end
+        send_aw(8'h04);
+        if(uut.aw_full !== 1'b1 ||
+           uut.w_full !== 1'b1 || 
+           uut.awaddr_q !== 8'h04 ||
+           uut.wdata_q !== 32'h87654321 ||
+           uut.wstrb_q !== 4'b1111 )
+           $fatal(1,"W_FIRST_FAIL:saved payload incorrect");
+        // 数据先到
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h04, 32'h87654321, RESP_OKAY);
+        reset_dut();
+
+        fork
+            send_aw(8'h04);
+            send_w(32'hAABBCCDD, 4'b1111);
+        join
+        if (uut.awaddr_q !== 8'h04 ||
+            uut.wdata_q !== 32'hAABBCCDD ||
+            uut.wstrb_q !== 4'b1111||
+            uut.aw_full !== 1'b1 ||
+            uut.w_full !== 1'b1)
+            $fatal(1, "SIMULTANEOUS_FAIL: buffered payload incorrect");
+        // 同拍到达
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
+        $display("D11_AW_FIRST_PASS");
+
+        fork
+        send_aw(8'h00);
+        send_w(32'h5555AAAA, 4'b1111);
+        join
+        check_b_response(RESP_OKAY);
+        read_and_check(8'h00, 32'h5555AAAA, RESP_OKAY);
+
+        $display("D12_WRITE_PASS");
+    
         $finish;
     end
 
     initial begin
-        #1000;
+        #10000;
         $fatal(1, "TB timeout");
     end
 endmodule
