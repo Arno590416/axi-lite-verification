@@ -26,7 +26,13 @@ module tb_top;
     wire[1:0] RRESP;
     wire RVALID;
     reg RREADY;
-
+    //复位后的周期数与通道握手次数
+    integer mon_cycle;
+    integer mon_aw_count;
+    integer mon_w_count;
+    integer mon_b_count;
+    integer mon_ar_count;
+    integer mon_r_count;
     axi_lite_regs uut (
         .ACLK(clk),
         .ARESETn(reset),
@@ -60,17 +66,38 @@ module tb_top;
     localparam [1:0] RESP_SLVERR = 2'b10;
 
     //暂时手动复位
-    task automatic reset_dut;
+    task automatic reset_dut(input integer hold_cycles = 2);
         begin
+            if(hold_cycles <1)
+                $fatal(1,"RESET_FAIL: hold_cycles must be >= 1");
             @(negedge clk);
+            //主设备停止发送请求和接收响应
             AWVALID = 1'b0;
             WVALID  = 1'b0;
             ARVALID = 1'b0;
             BREADY  = 1'b0;
             RREADY  = 1'b0;
+
+            //空闲载荷清零，便于观察波形
+            AWADDR  = 8'h00;
+            AWPROT  = 3'b000;
+            WDATA   = 32'h00000000;
+            WSTRB   = 4'b0000;
+            ARADDR  = 8'h00;
+            ARPROT  = 3'b000;
+
+            //reset复位
             reset   = 1'b0;
 
-            repeat (2) @(negedge clk);
+            repeat (hold_cycles)begin
+                @(posedge clk);
+                #1;
+                check_idle_reset();
+                if(uut.aw_full !== 1'b0 ||uut.w_full !== 1'b0)
+                    $fatal(1,"RESET_FAIL:write buffers not cleared");
+            end
+            //避开采样上升沿，释放复位
+            @(negedge clk);
             reset = 1'b1;
         end
     endtask
@@ -97,6 +124,7 @@ module tb_top;
         input [31:0] expected_data,
         input [1:0] expected_resp
         );
+        integer wait_cycles;
         begin
             @(negedge clk);
             ARADDR = addr;
@@ -105,15 +133,22 @@ module tb_top;
             RREADY = 1'b1;
 
             @(posedge clk);
-            while(!(ARVALID&&ARREADY)) begin
+            while(!(ARVALID=== 1'b1&&ARREADY===1'b1)) begin
+                wait_cycles = wait_cycles + 1;
+                if(wait_cycles >= 100)
+                    $fatal(1, "AR_TIMEOUT addr=%h time=%0t", addr, $time);
                 @(posedge clk);
             end
 
             @(negedge clk);
             ARVALID = 1'b0;
+            wait_cycles = 0;
 
             @(posedge clk);
             while(!(RVALID&&RREADY)) begin
+                wait_cycles = wait_cycles + 1;
+                if(wait_cycles >= 100)
+                    $fatal(1, "R_TIMEOUT addr=%h time=%0t", addr, $time);
                 @(posedge clk);
             end
 
@@ -315,6 +350,39 @@ module tb_top;
             check_b_response(expected_resp);
         end
     endtask
+    
+    always @(posedge clk or negedge reset)begin
+        if (!reset) begin
+            mon_cycle <= 0;
+            mon_aw_count <=0;
+            mon_w_count <=0;
+            mon_b_count <=0;
+            mon_ar_count <=0;
+            mon_r_count <=0;
+        end else begin
+            mon_cycle <= mon_cycle + 1;
+            if (AWVALID ===1'b1 && AWREADY === 1'b1)begin
+                mon_aw_count <= mon_aw_count + 1;
+                $display("MON cycle=%0d AW addr=%h prot=%b", mon_cycle, AWADDR, AWPROT);
+            end
+            if (WVALID ===1'b1 && WREADY === 1'b1)begin
+                mon_w_count <= mon_w_count + 1;
+                $display("MON cycle=%0d W data=%h strb=%b", mon_cycle, WDATA, WSTRB);
+            end
+            if (BVALID ===1'b1 && BREADY === 1'b1)begin
+                mon_b_count <= mon_b_count + 1;
+                $display("MON cycle=%0d B resp=%b", mon_cycle, BRESP);
+            end
+            if (ARVALID ===1'b1 && ARREADY === 1'b1)begin
+                mon_ar_count <= mon_ar_count + 1;
+                $display("MON cycle=%0d AR addr=%h prot=%b", mon_cycle, ARADDR, ARPROT);
+            end
+            if (RVALID ===1'b1 && RREADY === 1'b1)begin
+                mon_r_count <= mon_r_count + 1;
+                $display("MON cycle=%0d R data=%h resp=%b", mon_cycle, RDATA, RRESP);
+            end
+        end
+    end 
 
     initial begin
         clk = 1'b0;
@@ -502,6 +570,41 @@ module tb_top;
         $display("D15_WRITE_DELAY_PASS");
     //#endregion
 
+    //#region D16
+        write_and_check(8'h04,32'h12345678,4'b1111,RESP_OKAY);
+        reset_dut(1);
+        //axi接口读取而非直接看寄存器，验证复位后能正常工作
+        read_and_check(8'h00,32'h00000000, RESP_OKAY);
+        read_and_check(8'h04,32'h00000000, RESP_OKAY);
+        read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
+        read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
+        //复位后重新写入，再长复位
+        write_and_check(8'h04,32'hAABBCCDD,4'b1111,RESP_OKAY);
+        read_and_check(8'h04,32'hAABBCCDD, RESP_OKAY);
+        reset_dut(4);
+        read_and_check(8'h04,32'h00000000, RESP_OKAY);
+        read_and_check(8'h08,32'hA1B2C3D4, RESP_OKAY);
+        $display("D16_READ_RESET_PASS");
+    //#endregion
+
+    //#region D17
+        reset_dut();
+
+        //地址先到
+        write_with_delay(8'h04,32'h11223344,4'b1111, 0, 5, RESP_OKAY);
+        read_and_check(8'h04, 32'h11223344, RESP_OKAY);
+        //数据先到
+        write_with_delay(8'h04,32'h55667788,4'b1111, 5, 0, RESP_OKAY);
+        read_and_check(8'h04, 32'h55667788, RESP_OKAY);
+        //同时发送
+        write_with_delay(8'h04,32'hAABBCCDD,4'b1111, 0, 0, RESP_OKAY);
+        read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
+        @(negedge clk);//确保计数器更新已经完成
+        $display("MON_SUMMARY AW=%0d W=%0d B=%0d AR=%0d R=%0d", mon_aw_count, mon_w_count, mon_b_count, mon_ar_count, mon_r_count);
+        if(mon_aw_count !== 3 || mon_w_count !== 3 || mon_b_count !== 3 || mon_ar_count !== 3|| mon_r_count !== 3)
+            $fatal(1,"MON_COUNT_FAIL");
+        $display("D17_MONITOR_PASS");
+    //#endregion 
         $finish;
     end
 
