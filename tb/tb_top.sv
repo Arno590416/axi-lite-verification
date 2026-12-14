@@ -1,5 +1,31 @@
 `timescale 1ns/1ps
 module tb_top;
+    //region ref model变量
+        reg [31:0] ref_ctrl;
+        reg [31:0] ref_scratch;
+        reg [31:0] ref_flags;
+
+        reg        ref_aw_seen;
+        reg [7:0]  ref_awaddr;
+
+        reg        ref_w_seen;
+        reg [31:0] ref_wdata;
+        reg [3:0]  ref_wstrb;
+
+        reg [31:0] ref_mask;
+
+        reg        ref_b_pending;
+        reg [1:0]  exp_bresp;
+
+        reg        ref_r_pending;
+        reg [31:0] exp_rdata;
+        reg [1:0]  exp_rresp;
+        //Scoreboard
+        integer sb_b_count;//成功比对的写响应数量
+        integer sb_r_count;//成功比对的读响应数量
+
+        reg [7:0] ref_araddr;//保存读请求地址
+    //endregion
     reg clk;
     reg reset;
 
@@ -65,6 +91,8 @@ module tb_top;
     localparam [1:0] RESP_OKAY = 2'b00;
     localparam [1:0] RESP_SLVERR = 2'b10;
 
+//region tasks
+
     //暂时手动复位
     task automatic reset_dut(input integer hold_cycles = 2);
         begin
@@ -119,11 +147,7 @@ module tb_top;
     endtask
 
     //读操作检查
-    task automatic read_and_check(
-        input [7:0] addr,
-        input [31:0] expected_data,
-        input [1:0] expected_resp
-        );
+    task automatic read_and_check(input [7:0] addr,input [31:0] expected_data,input [1:0] expected_resp);
         integer wait_cycles;
         begin
             @(negedge clk);
@@ -131,7 +155,7 @@ module tb_top;
             ARPROT = 3'b000;
             ARVALID = 1'b1;
             RREADY = 1'b1;
-
+            wait_cycles = 0;
             @(posedge clk);
             while(!(ARVALID=== 1'b1&&ARREADY===1'b1)) begin
                 wait_cycles = wait_cycles + 1;
@@ -351,6 +375,9 @@ module tb_top;
         end
     endtask
     
+//endregion
+
+    //Monitor
     always @(posedge clk or negedge reset)begin
         if (!reset) begin
             mon_cycle <= 0;
@@ -384,6 +411,133 @@ module tb_top;
         end
     end 
 
+    //为了验证模型的正确性，使用一个参考模型来记录期望的寄存器状态和响应。
+    // 该模型在每个时钟周期中根据AXI Lite接口的握手信号更新其状态
+    //使用阻塞赋值来确保在同一时钟周期内的操作顺序正确。
+    always @(posedge clk or negedge reset) begin
+        if(!reset)begin
+            ref_ctrl = 32'h0;
+            ref_scratch = 32'h0;
+            ref_flags = 32'hF;
+
+            ref_aw_seen = 1'b0;
+            ref_awaddr = 8'h00;
+
+            ref_w_seen = 1'b0;
+            ref_wdata = 32'h00000000;
+            ref_wstrb = 4'b0000;
+            ref_mask = 32'h00000000;
+
+            ref_b_pending = 1'b0;
+            exp_bresp = RESP_OKAY;
+
+            ref_r_pending = 1'b0;
+            exp_rdata = 32'h00000000;
+            exp_rresp = RESP_OKAY;
+
+            sb_b_count = 0;
+            sb_r_count = 0;
+            ref_araddr = 8'h00;
+        end else begin
+            //Scoreboard B channel
+            if(BVALID === 1'b1 && BREADY === 1'b1) begin
+                //检查是否存在等待中的写响应
+                if(ref_b_pending !== 1'b1)
+                    $fatal(1,"SB_UNEXPECTED_B cycle=%0d", mon_cycle);
+                //比较实际响应和预期响应
+                if(BRESP !== exp_bresp)
+                    $fatal(1,"SB_B_FAIL cycle=%0d addr=%h expected=%b actual=%b", mon_cycle, ref_awaddr, exp_bresp, BRESP);
+                sb_b_count = sb_b_count + 1;
+                $display("SB_B_PASS cycle=%0d addr=%h resp=%b", mon_cycle, ref_awaddr, BRESP);
+                ref_b_pending = 1'b0;
+            end
+            // Scoreboard: R channel
+            if(RVALID === 1'b1 && RREADY === 1'b1) begin
+
+                // 检查是否存在等待中的读响应
+                if(ref_r_pending !== 1'b1)
+                    $fatal(1,
+                        "SB_UNEXPECTED_R cycle=%0d",
+                        mon_cycle);
+
+                // 比较响应类型
+                if(RRESP !== exp_rresp)
+                    $fatal(1,
+                        "SB_RRESP_FAIL cycle=%0d addr=%h expected=%b actual=%b",
+                        mon_cycle, ref_araddr, exp_rresp, RRESP);
+
+                // 比较读取的数据
+                if(RDATA !== exp_rdata)
+                    $fatal(1,
+                        "SB_RDATA_FAIL cycle=%0d addr=%h expected=%h actual=%h",
+                        mon_cycle, ref_araddr, exp_rdata, RDATA);
+
+                // 比对成功
+                sb_r_count = sb_r_count + 1;
+
+                $display(
+                    "SB_R_PASS cycle=%0d addr=%h data=%h resp=%b",
+                    mon_cycle, ref_araddr, RDATA, RRESP);
+
+                ref_r_pending = 1'b0;
+            end
+
+            //1.AR握手时，按当前模型保存读快照
+            //放在写提交之前，实现同拍读写返回写前值
+            if(ARVALID === 1'b1 && ARREADY === 1'b1)begin
+                ref_r_pending = 1'b1;
+                exp_rresp = RESP_OKAY;
+                ref_araddr = ARADDR;
+                case(ARADDR)
+                    8'h00:exp_rdata = ref_ctrl;
+                    8'h04:exp_rdata = ref_scratch;
+                    8'h08:exp_rdata = 32'hA1B2C3D4;
+                    8'h0C:exp_rdata = ref_flags;
+                    default:begin
+                        exp_rdata = 32'h00000000;
+                        exp_rresp = RESP_SLVERR;
+                    end
+                endcase
+                $display("REF_READ addr=%h expected_data=%h expected_resp=%b", ARADDR, exp_rdata, exp_rresp);
+            end
+            //2.提交写操作
+            if(ref_aw_seen && ref_w_seen && !ref_b_pending)begin 
+                ref_mask = {{8{ref_wstrb[3]}},
+                            {8{ref_wstrb[2]}},
+                            {8{ref_wstrb[1]}},
+                            {8{ref_wstrb[0]}} };//ref model采用掩码表达式
+                exp_bresp = RESP_OKAY;
+                case(ref_awaddr)
+                    8'h00:ref_ctrl = (ref_ctrl & ~ref_mask) | (ref_wdata & ref_mask);
+                    8'h04:ref_scratch = (ref_scratch & ~ref_mask) | (ref_wdata & ref_mask);
+                    8'h0C:ref_flags = (ref_flags & ~(ref_wdata & ref_mask)); 
+                    default:exp_bresp = RESP_SLVERR;
+                endcase
+
+                ref_aw_seen = 1'b0;
+                ref_w_seen = 1'b0;
+                ref_b_pending = 1'b1;
+                $display("REF_WRITE addr=%h data=%h strb=%b expected_resp=%b", ref_awaddr, ref_wdata, ref_wstrb, exp_bresp);
+                $display("REF_STATE ctrl=%h scratch=%h flags=%h", ref_ctrl, ref_scratch, ref_flags);
+            end
+            //3.响应完成后释放期望记录(由于加入实际值与期望值的比较而不再需要)
+            //if(BVALID === 1'b1 && BREADY === 1'b1)ref_b_pending = 1'b0;
+            //if(RVALID === 1'b1 && RREADY === 1'b1)ref_r_pending = 1'b0;
+
+            //4.保存写通道的AW和W握手，会在下一拍提交写操作
+            if(AWVALID === 1'b1 && AWREADY === 1'b1)begin
+                ref_aw_seen = 1'b1;
+                ref_awaddr = AWADDR;
+            end
+            if(WVALID === 1'b1 && WREADY === 1'b1)begin
+                ref_w_seen = 1'b1;
+                ref_wdata = WDATA;
+                ref_wstrb = WSTRB;
+            end
+        end
+    end
+
+
     initial begin
         clk = 1'b0;
         reset = 1'b1;
@@ -398,7 +552,7 @@ module tb_top;
         ARPROT = 0;
         ARVALID = 0;
         RREADY = 0;
-    //#region D9
+    //region D9
         #12;
         reset = 1'b0;
         #1;
@@ -420,9 +574,9 @@ module tb_top;
         end
 
         $display("D9_RESET_PASS");
-    //#endregion
+    //endregion
 
-    //#region D10
+    //region D10
         read_and_check(8'h00,32'h00000000, RESP_OKAY);
         read_and_check(8'h04,32'h00000000, RESP_OKAY);
         read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
@@ -434,9 +588,9 @@ module tb_top;
         read_stall_check();
         read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
         $display("D10_READ_PASS");
-    //#endregion
+    //endregion
 
-    //#region D11
+    //region D11
         send_aw(8'h04);
         if(uut.aw_full !== 1'b1 ||uut.awaddr_q !== 8'h04 || AWREADY !==1'b0 ||uut.w_full !== 1'b0 || WREADY !==1'b1)
             $fatal(1,"AW_FIRST_FAIL:buffer state incorrect");
@@ -502,9 +656,9 @@ module tb_top;
         check_b_response(RESP_OKAY);
         read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
         $display("D11_AW_FIRST_PASS");
-    //#endregion
+    //endregion
 
-    //#region D12
+    //region D12
         fork
         send_aw(8'h00);
         send_w(32'h5555AAAA, 4'b1111);
@@ -513,9 +667,9 @@ module tb_top;
         read_and_check(8'h00, 32'h5555AAAA, RESP_OKAY);
 
         $display("D12_WRITE_PASS");
-    //#endregion
+    //endregion
 
-    //#region D13
+    //region D13
         reset_dut();
         send_aw(8'h04);
         send_w(32'h11223344, 4'b0000);
@@ -558,9 +712,9 @@ module tb_top;
         check_b_response(RESP_OKAY);
         read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
         $display("D13_WRITE_PASS");
-    //#endregion
+    //endregion
 
-    //#region D15
+    //region D15
         write_with_delay(8'h04,32'h11223344,4'b1111, 0, 5, RESP_OKAY);
         read_and_check(8'h04, 32'h11223344, RESP_OKAY);
         write_with_delay(8'h04,32'h55667788,4'b1111, 5, 0, RESP_OKAY);
@@ -568,9 +722,9 @@ module tb_top;
         write_with_delay(8'h04,32'hAABBCCDD,4'b1111, 0, 0, RESP_OKAY);
         read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
         $display("D15_WRITE_DELAY_PASS");
-    //#endregion
+    //endregion
 
-    //#region D16
+    //region D16
         write_and_check(8'h04,32'h12345678,4'b1111,RESP_OKAY);
         reset_dut(1);
         //axi接口读取而非直接看寄存器，验证复位后能正常工作
@@ -585,9 +739,9 @@ module tb_top;
         read_and_check(8'h04,32'h00000000, RESP_OKAY);
         read_and_check(8'h08,32'hA1B2C3D4, RESP_OKAY);
         $display("D16_READ_RESET_PASS");
-    //#endregion
+    //endregion
 
-    //#region D17
+    //region D17
         reset_dut();
 
         //地址先到
@@ -604,7 +758,90 @@ module tb_top;
         if(mon_aw_count !== 3 || mon_w_count !== 3 || mon_b_count !== 3 || mon_ar_count !== 3|| mon_r_count !== 3)
             $fatal(1,"MON_COUNT_FAIL");
         $display("D17_MONITOR_PASS");
-    //#endregion 
+    //endregion 
+    
+    //region D18
+        reset_dut();
+
+        write_and_check(
+            8'h04, 32'h11223344, 4'b1111, RESP_OKAY
+        );
+        write_and_check(
+            8'h04, 32'hAABBCCDD, 4'b0101, RESP_OKAY
+        );
+        read_and_check(8'h04, 32'h11BB33DD, RESP_OKAY);
+
+        write_and_check(
+            8'h0C, 32'h00000005, 4'b1111, RESP_OKAY
+        );
+        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+
+        // 检查模型自身是否按规格计算
+        @(negedge clk);
+
+        if (ref_ctrl    !== 32'h00000000 ||
+            ref_scratch !== 32'h11BB33DD ||
+            ref_flags   !== 32'h0000000A)
+            $fatal(1, "REF_MODEL_STATE_FAIL");
+
+        if (ref_aw_seen   !== 1'b0 ||
+            ref_w_seen    !== 1'b0 ||
+            ref_b_pending !== 1'b0 ||
+            ref_r_pending !== 1'b0)
+            $fatal(1, "REF_MODEL_PENDING_FAIL");
+
+        $display("D18_MODEL_PASS");
+    //endregion
+
+    //region D19
+        reset_dut();
+        // 1. 正常写入
+        write_and_check(8'h04, 32'h11223344,4'b1111, RESP_OKAY);
+
+        // 2. 部分字节写入
+        write_and_check(8'h04, 32'hAABBCCDD,4'b0101, RESP_OKAY);
+
+        // 3. 读取部分写入结果
+        read_and_check(8'h04, 32'h11BB33DD, RESP_OKAY);
+
+        // 4. 写只读寄存器
+        write_and_check(8'h08, 32'hFFFFFFFF,4'b1111, RESP_SLVERR);
+
+        // 5. 错误响应之后进行合法 W1C 写入
+        write_and_check(8'h0C, 32'h00000005,4'b1111, RESP_OKAY);
+
+        // 6. 读取 FLAGS
+        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+
+        // 7. 非法地址读取
+        read_and_check(8'h10, 32'h00000000, RESP_SLVERR);
+
+        // 8. 读取 ID
+        read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
+
+        @(negedge clk);
+
+        $display("SB_SUMMARY B=%0d R=%0d",
+                sb_b_count, sb_r_count);
+
+        // 检查比对数量
+        if(sb_b_count !== 4 || sb_r_count !== 4)
+            $fatal(1, "SB_COUNT_FAIL");
+
+        // 检查 Monitor 与 Scoreboard 数量是否一致
+        if(sb_b_count !== mon_b_count ||
+        sb_r_count !== mon_r_count)
+            $fatal(1, "SB_MONITOR_COUNT_FAIL");
+
+        // 检查是否还有未完成事务
+        if(ref_aw_seen   !== 1'b0 ||
+        ref_w_seen    !== 1'b0 ||
+        ref_b_pending !== 1'b0 ||
+        ref_r_pending !== 1'b0)
+            $fatal(1, "SB_PENDING_FAIL");
+
+        $display("D19_SCOREBOARD_PASS");
+    //endregion
         $finish;
     end
 
