@@ -1,64 +1,76 @@
 `timescale 1ns/1ps
 module tb_top;
-    //region ref model变量
-        reg [31:0] ref_ctrl;
-        reg [31:0] ref_scratch;
-        reg [31:0] ref_flags;
+    // #region 1.信号与变量声明
 
-        reg        ref_aw_seen;
-        reg [7:0]  ref_awaddr;
+        // #region AXI接口信号
+        reg clk;
+        reg reset;
 
-        reg        ref_w_seen;
-        reg [31:0] ref_wdata;
-        reg [3:0]  ref_wstrb;
+        reg[7:0] AWADDR;
+        reg[2:0] AWPROT;
+        reg AWVALID;
+        wire AWREADY;
 
-        reg [31:0] ref_mask;
+        reg[31:0] WDATA;
+        reg[3:0] WSTRB;
+        reg WVALID;
+        wire WREADY;
 
-        reg        ref_b_pending;
-        reg [1:0]  exp_bresp;
+        wire[1:0] BRESP;
+        wire BVALID;
+        reg BREADY;
 
-        reg        ref_r_pending;
-        reg [31:0] exp_rdata;
-        reg [1:0]  exp_rresp;
-        //Scoreboard
+        reg[7:0] ARADDR;
+        reg[2:0] ARPROT;
+        reg ARVALID;
+        wire ARREADY;
+
+        wire[31:0] RDATA;
+        wire[1:0] RRESP;
+        wire RVALID;
+        reg RREADY;
+        // #endregion
+
+        // #region Monitor变量
+        integer mon_cycle;
+        integer mon_aw_count;
+        integer mon_w_count;
+        integer mon_b_count;
+        integer mon_ar_count;
+        integer mon_r_count;
+        //#endregion
+
+        // #region Reference Model变量
+            reg [31:0] ref_ctrl;
+            reg [31:0] ref_scratch;
+            reg [31:0] ref_flags;
+
+            reg        ref_aw_seen;
+            reg [7:0]  ref_awaddr;
+
+            reg        ref_w_seen;
+            reg [31:0] ref_wdata;
+            reg [3:0]  ref_wstrb;
+
+            reg [31:0] ref_mask;
+
+            reg        ref_b_pending;
+            reg [1:0]  exp_bresp;
+
+            reg        ref_r_pending;
+            reg [31:0] exp_rdata;
+            reg [1:0]  exp_rresp;
+        // #endregion
+        
+        // #region Scoreboard 变量
         integer sb_b_count;//成功比对的写响应数量
         integer sb_r_count;//成功比对的读响应数量
 
         reg [7:0] ref_araddr;//保存读请求地址
-    //endregion
-    reg clk;
-    reg reset;
+        // #endregion
+    // #endregion
 
-    reg[7:0] AWADDR;
-    reg[2:0] AWPROT;
-    reg AWVALID;
-    wire AWREADY;
-
-    reg[31:0] WDATA;
-    reg[3:0] WSTRB;
-    reg WVALID;
-    wire WREADY;
-
-    wire[1:0] BRESP;
-    wire BVALID;
-    reg BREADY;
-
-    reg[7:0] ARADDR;
-    reg[2:0] ARPROT;
-    reg ARVALID;
-    wire ARREADY;
-
-    wire[31:0] RDATA;
-    wire[1:0] RRESP;
-    wire RVALID;
-    reg RREADY;
-    //复位后的周期数与通道握手次数
-    integer mon_cycle;
-    integer mon_aw_count;
-    integer mon_w_count;
-    integer mon_b_count;
-    integer mon_ar_count;
-    integer mon_r_count;
+    // #region 2.DUT实例化
     axi_lite_regs uut (
         .ACLK(clk),
         .ARESETn(reset),
@@ -87,297 +99,481 @@ module tb_top;
         .RVALID(RVALID),
         .RREADY(RREADY)
     );
+    // #endregion
+    
+    // #region 3.时钟生成
     always #5 clk = ~clk;
     localparam [1:0] RESP_OKAY = 2'b00;
     localparam [1:0] RESP_SLVERR = 2'b10;
+    // #endregion
 
-//region tasks
+    // #region 4.公共辅助task
 
-    //暂时手动复位
-    task automatic reset_dut(input integer hold_cycles = 2);
-        begin
-            if(hold_cycles <1)
-                $fatal(1,"RESET_FAIL: hold_cycles must be >= 1");
-            @(negedge clk);
-            //主设备停止发送请求和接收响应
-            AWVALID = 1'b0;
-            WVALID  = 1'b0;
-            ARVALID = 1'b0;
-            BREADY  = 1'b0;
-            RREADY  = 1'b0;
-
-            //空闲载荷清零，便于观察波形
-            AWADDR  = 8'h00;
-            AWPROT  = 3'b000;
-            WDATA   = 32'h00000000;
-            WSTRB   = 4'b0000;
-            ARADDR  = 8'h00;
-            ARPROT  = 3'b000;
-
-            //reset复位
-            reset   = 1'b0;
-
-            repeat (hold_cycles)begin
-                @(posedge clk);
-                #1;
-                check_idle_reset();
-                if(uut.aw_full !== 1'b0 ||uut.w_full !== 1'b0)
-                    $fatal(1,"RESET_FAIL:write buffers not cleared");
-            end
-            //避开采样上升沿，释放复位
-            @(negedge clk);
-            reset = 1'b1;
-        end
-    endtask
-
-    //检查复位后寄存器的初始值
-    task automatic check_idle_reset;
-        begin
-            if (uut.flags_q !== 32'hF)
-                $fatal(1, "FLAGS reset value incorrect");
-            if (uut.ctrl_q !== 32'h0)
-                $fatal(1, "CTRL reset value incorrect");
-            if (uut.scratch_q !== 32'h0)
-                $fatal(1, "SCRATCH reset value incorrect");
-            if (BVALID !== 1'b0)
-                $fatal(1, "BVALID reset value incorrect");
-            if (RVALID !== 1'b0)
-                $fatal(1, "RVALID reset value incorrect"); 
-        end
-    endtask
-
-    //读操作检查
-    task automatic read_and_check(input [7:0] addr,input [31:0] expected_data,input [1:0] expected_resp);
-        integer wait_cycles;
-        begin
-            @(negedge clk);
-            ARADDR = addr;
-            ARPROT = 3'b000;
-            ARVALID = 1'b1;
-            RREADY = 1'b1;
-            wait_cycles = 0;
-            @(posedge clk);
-            while(!(ARVALID=== 1'b1&&ARREADY===1'b1)) begin
-                wait_cycles = wait_cycles + 1;
-                if(wait_cycles >= 100)
-                    $fatal(1, "AR_TIMEOUT addr=%h time=%0t", addr, $time);
-                @(posedge clk);
-            end
-
-            @(negedge clk);
-            ARVALID = 1'b0;
-            wait_cycles = 0;
-
-            @(posedge clk);
-            while(!(RVALID&&RREADY)) begin
-                wait_cycles = wait_cycles + 1;
-                if(wait_cycles >= 100)
-                    $fatal(1, "R_TIMEOUT addr=%h time=%0t", addr, $time);
-                @(posedge clk);
-            end
-
-            if(RDATA!==expected_data)
-            $fatal(1, "READ_DATA_FATAL addr=%h actual=%h expected=%h", addr, RDATA, expected_data);
-            if(RRESP!==expected_resp)
-            $fatal(1, "READ_RESP_FATAL addr=%h actual=%h expected=%h", addr, RRESP, expected_resp);
-            $display("READ_OK addr=%h data=%h resp=%b",addr,RDATA,RRESP);
-
-            @(negedge clk);
-            RREADY = 1'b0;
-        end
-    endtask
-
-    //带有读通道STALL的读操作检查
-    task automatic read_stall_check;
-        begin
-            @(negedge clk);
-            ARADDR = 8'h08;
-            ARPROT = 3'b000;
-            ARVALID = 1'b1;
-            RREADY =1'b0;
-
-            do @(posedge clk);
-            while(!(ARVALID === 1'b1 && ARREADY === 1'b1));
-
-            @(negedge clk);
-            ARVALID= 1'b0;
-
-            do @(posedge clk);
-            while (RVALID!== 1'b1);
-            
-            repeat(5) begin
-                if(RVALID!== 1'b1)
-                    $fatal(1,"STALL_FAIL:RVALID dropped");
-                if(RDATA!== 32'hA1B2C3D4)
-                    $fatal(1,"STALL_FAIL:RDATA = %h",RDATA);
-                if(RRESP!== 2'b00)
-                    $fatal(1,"STALL_FAIL:RRESP = %b",RRESP);
-                if(ARREADY!== 1'b0)
-                    $fatal(1,"STALL_FAIL:accepted anothor read");
+        // #region 暂时手动复位
+        task automatic reset_dut(input integer hold_cycles = 2);
+            begin
+                if(hold_cycles <1)
+                    $fatal(1,"RESET_FAIL: hold_cycles must be >= 1");
                 @(negedge clk);
-                @(posedge clk);
+                //主设备停止发送请求和接收响应
+                AWVALID = 1'b0;
+                WVALID  = 1'b0;
+                ARVALID = 1'b0;
+                BREADY  = 1'b0;
+                RREADY  = 1'b0;
+
+                //空闲载荷清零，便于观察波形
+                AWADDR  = 8'h00;
+                AWPROT  = 3'b000;
+                WDATA   = 32'h00000000;
+                WSTRB   = 4'b0000;
+                ARADDR  = 8'h00;
+                ARPROT  = 3'b000;
+
+                //reset复位
+                reset   = 1'b0;
+
+                repeat (hold_cycles)begin
+                    @(posedge clk);
+                    #1;
+                    check_idle_reset();
+                    if(uut.aw_full !== 1'b0 ||uut.w_full !== 1'b0)
+                        $fatal(1,"RESET_FAIL:write buffers not cleared");
+                end
+                //避开采样上升沿，释放复位
+                @(negedge clk);
+                reset = 1'b1;
             end
-            @(negedge clk);
-            RREADY = 1'b1;
+        endtask
+        // #endregion
 
-            @(posedge clk);
-            if(RVALID!== 1'b1 || RDATA!==32'hA1B2C3D4 || RRESP!==2'b00)
-                $fatal(1,"STALL_FAIL:response incorrect at handshake");
-            @(negedge clk);
-            RREADY = 1'b0;
-            if(RVALID!== 1'b0)
-                $fatal(1,"STALL_FAIL:RVALID did not drop after handshake");
-            $display("READ_STALL_PASS");
-        end
-    endtask
+        // #region 检查复位后寄存器的初始值
+        task automatic check_idle_reset;
+            begin
+                if (uut.flags_q !== 32'hF)
+                    $fatal(1, "FLAGS reset value incorrect");
+                if (uut.ctrl_q !== 32'h0)
+                    $fatal(1, "CTRL reset value incorrect");
+                if (uut.scratch_q !== 32'h0)
+                    $fatal(1, "SCRATCH reset value incorrect");
+                if (BVALID !== 1'b0)
+                    $fatal(1, "BVALID reset value incorrect");
+                if (RVALID !== 1'b0)
+                    $fatal(1, "RVALID reset value incorrect"); 
+            end
+        endtask
+        // #endregion
+        
+        // #region 检查是否有未完成的事务
+        task automatic check_no_pending;
+            begin
 
-    //发送写地址
-    task automatic send_aw(input[7:0] addr);
-        integer wait_cycles;
-        begin
-            @(negedge clk);
-            AWADDR = addr;
-            AWPROT = 3'b000;
-            AWVALID = 1'b1;
+                if(ref_aw_seen   !== 1'b0 ||
+                ref_w_seen    !== 1'b0 ||
+                ref_b_pending !== 1'b0 ||
+                ref_r_pending !== 1'b0)
 
-            wait_cycles = 0;
-            @(posedge clk);
-            while (!(AWVALID === 1'b1 &&
-                 AWREADY === 1'b1)) begin
-
-                wait_cycles = wait_cycles + 1;
-
-                if (wait_cycles >= 100)
                     $fatal(1,
-                        "AW_TIMEOUT addr=%h time=%0t",
-                        addr, $time);
-                @(posedge clk);
+                        "PENDING_FAIL time=%0t AW=%b W=%b B=%b R=%b",
+                        $time,
+                        ref_aw_seen,
+                        ref_w_seen,
+                        ref_b_pending,
+                        ref_r_pending
+                    );
+
             end
-            @(negedge clk);
-            AWVALID = 1'b0;
-        end
-    endtask
+        endtask
+        // #endregion
 
-    //发送写数据
-    task automatic send_w(input[31:0] data, input[3:0] strb);
-        integer wait_cycles;
-        begin
-            @(negedge clk);
-            WDATA = data;
-            WSTRB = strb;
-            WVALID = 1'b1;
-
-            wait_cycles = 0;
-            @(posedge clk);
-            while (!(WVALID === 1'b1 &&
-                 WREADY === 1'b1)) begin
-
-                wait_cycles = wait_cycles + 1;
-
-                if (wait_cycles >= 100)
+        // #region 对比检查Monitor&Scoreboard事务计数器
+        task automatic check_transaction_count(
+            input integer expected_writes,
+            input integer expected_reads
+        );
+            begin
+                // Monitor检查
+                if(mon_aw_count !== expected_writes ||
+                mon_w_count  !== expected_writes ||
+                mon_b_count  !== expected_writes ||
+                mon_ar_count !== expected_reads  ||
+                mon_r_count  !== expected_reads)
                     $fatal(1,
-                        "W_TIMEOUT data=%h strb=%h time=%0t",
-                        data, strb, $time);
-                @(posedge clk);
+                        "MON_COUNT_FAIL AW=%0d W=%0d B=%0d AR=%0d R=%0d",
+                        mon_aw_count,
+                        mon_w_count,
+                        mon_b_count,
+                        mon_ar_count,
+                        mon_r_count
+                    );
+                // Scoreboard检查
+                if(sb_b_count !== expected_writes ||
+                sb_r_count !== expected_reads)
+
+                    $fatal(1,
+                        "SB_COUNT_FAIL B=%0d R=%0d",
+                        sb_b_count,
+                        sb_r_count
+                    );
+                $display(
+                    "COUNT_PASS writes=%0d reads=%0d",
+                    expected_writes,
+                    expected_reads
+                );
             end
-            @(negedge clk);
-            WVALID = 1'b0;
-        end
-    endtask
+        endtask
+        // #endregion
+    // #endregion
 
-    //检查并接收写响应
-    task automatic check_b_response(input [1:0] expected_resp);
-        begin
-        // 调用本任务前，BREADY 应保持为 0
-        do @(posedge clk);
-        while (BVALID !== 1'b1);
+    // #region 5.Driver
 
-        // 故意不接收，连续观察 5 个下降沿
-        repeat (5) begin
-            @(negedge clk);
+        // #region 发送写地址
+        task automatic send_aw(input[7:0] addr);
+            integer wait_cycles;
+            begin
+                @(negedge clk);
+                AWADDR = addr;
+                AWPROT = 3'b000;
+                AWVALID = 1'b1;
 
-            if (BVALID !== 1'b1)
-                $fatal(1, "B_STALL_FAIL: BVALID dropped");
+                wait_cycles = 0;
+                @(posedge clk);
+                while (!(AWVALID === 1'b1 &&
+                    AWREADY === 1'b1)) begin
 
-            if (BRESP !== expected_resp)
-                $fatal(1,
-                    "B_STALL_FAIL: actual=%b expected=%b",
-                    BRESP, expected_resp);
+                    wait_cycles = wait_cycles + 1;
 
-            if (AWREADY !== 1'b0 ||
-                WREADY  !== 1'b0)
-                $fatal(1,
-                    "B_STALL_FAIL: accepted new write");
-        end
+                    if (wait_cycles >= 100)
+                        $fatal(1,
+                            "AW_TIMEOUT addr=%h time=%0t",
+                            addr, $time);
+                    @(posedge clk);
+                end
+                @(negedge clk);
+                AWVALID = 1'b0;
+            end
+        endtask
+        // #endregion
 
-        // 当前处于下降沿，开始允许接收
-        BREADY = 1'b1;
+        // #region 发送写数据
+        task automatic send_w(input[31:0] data, input[3:0] strb);
+            integer wait_cycles;
+            begin
+                @(negedge clk);
+                WDATA = data;
+                WSTRB = strb;
+                WVALID = 1'b1;
 
-        // 检查真正握手时的响应
-        @(posedge clk);
-        if (BVALID !== 1'b1 ||
-            BRESP  !== expected_resp)
-            $fatal(1, "B_RESPONSE_FAIL");
+                wait_cycles = 0;
+                @(posedge clk);
+                while (!(WVALID === 1'b1 &&
+                    WREADY === 1'b1)) begin
 
-        // 等 DUT 更新后检查响应已撤销
-        @(negedge clk);
-        BREADY = 1'b0;
+                    wait_cycles = wait_cycles + 1;
 
-        if (BVALID !== 1'b0)
-            $fatal(1, "B_RESPONSE_FAIL: BVALID not cleared");
+                    if (wait_cycles >= 100)
+                        $fatal(1,
+                            "W_TIMEOUT data=%h strb=%h time=%0t",
+                            data, strb, $time);
+                    @(posedge clk);
+                end
+                @(negedge clk);
+                WVALID = 1'b0;
+            end
+        endtask
+        // #endregion
 
-        if (AWREADY !== 1'b1 ||
-            WREADY  !== 1'b1)
-            $fatal(1, "B_RESPONSE_FAIL: not ready again");
+        // #region 接收写响应
+        task automatic recv_b;
+            integer wait_cycles;
 
-        $display("B_RESPONSE_PASS");
-        end
-    endtask
+            begin
+                @(negedge clk);
+                BREADY = 1'b1;
 
-    //写操作检查
-    task automatic write_and_check(input [7:0]  addr,input [31:0] data,input [3:0]  strb,input [1:0]  expected_resp);
-        begin
-            fork
-                send_aw(addr);
-                send_w(data, strb);
-            join
+                wait_cycles = 0;
 
-            check_b_response(expected_resp);
-        end
-    endtask
+                @(posedge clk);
 
-    //带有写通道可控制delay的写操作检查
-    task automatic write_with_delay(
-        input [7:0]  addr,
-        input [31:0] data,
-        input [3:0]  strb,
-        input integer aw_delay,
-        input integer w_delay,
-        input [1:0]  expected_resp
-    );
-        begin
-            if (aw_delay < 0 || w_delay < 0)
-                $fatal(1, "DRIVER_FAIL: negative delay");
+                while (!(BVALID === 1'b1 &&
+                        BREADY === 1'b1)) begin
 
-            fork
-                begin
-                    repeat (aw_delay) @(negedge clk);
-                    send_aw(addr);
+                    wait_cycles = wait_cycles + 1;
+
+                    if (wait_cycles >= 100)
+                        $fatal(1, "DRV_B_TIMEOUT");
+
+                    @(posedge clk);
                 end
 
-                begin
-                    repeat (w_delay) @(negedge clk);
-                    send_w(data, strb);
-                end
-            join
+                @(negedge clk);
+                BREADY = 1'b0;
+            end
+        endtask
+        // #endregion
 
-            check_b_response(expected_resp);
-        end
-    endtask
+        // #region AXI 读操作
+        task automatic axi_read(
+            input [7:0] addr
+        );
+            integer wait_cycles;
+            begin
+                // 发送读地址
+                @(negedge clk);
+                ARADDR  = addr;
+                ARPROT  = 3'b000;
+                ARVALID = 1'b1;
+                RREADY  = 1'b1;
+                // 等待 AR 握手
+                wait_cycles = 0;
+
+                @(posedge clk);
+                while (!(ARVALID === 1'b1 &&
+                        ARREADY === 1'b1)) begin
+
+                    wait_cycles = wait_cycles + 1;
+
+                    if (wait_cycles >= 100)
+                        $fatal(1,"DRV_AR_TIMEOUT addr=%h",addr);
+                    @(posedge clk);
+                end
+                // 撤销 ARVALID
+                @(negedge clk);
+                ARVALID = 1'b0;
+                // 等待 R 握手
+                wait_cycles = 0;
+
+                @(posedge clk);
+                while (!(RVALID === 1'b1 &&
+                        RREADY === 1'b1)) begin
+
+                    wait_cycles = wait_cycles + 1;
+                    if (wait_cycles >= 100)
+                        $fatal(1,"DRV_R_TIMEOUT addr=%h",addr);
+                    @(posedge clk);
+                end
+                $display("DRV_READ_DONE addr=%h", addr);
+                @(negedge clk);
+                RREADY = 1'b0;
+            end
+        endtask
+        // #endregion
+
+        // #region AXI 写操作
+        task automatic axi_write(
+            input [7:0]  addr,
+            input [31:0] data,
+            input [3:0]  strb,
+            input integer aw_delay = 0,
+            input integer w_delay  = 0
+        );
+
+            begin
+                if (aw_delay < 0 || w_delay < 0)
+                    $fatal(1, "DRV_NEGATIVE_DELAY");
+
+                fork
+                    begin
+                        repeat(aw_delay) @(negedge clk);
+                        send_aw(addr);
+                    end
+
+                    begin
+                        repeat(w_delay) @(negedge clk);
+                        send_w(data, strb);
+                    end
+
+                join
+                recv_b();
+
+                $display(
+                    "DRV_WRITE_DONE addr=%h data=%h strb=%b",
+                    addr, data, strb
+                );
+            end
+        endtask
+        // #endregion
+    // #endregion
+
+    // #region 6.定向检查task
     
-//endregion
+        // #region 读操作检查
+        task automatic read_and_check(input [7:0] addr,input [31:0] expected_data,input [1:0] expected_resp);
+            integer wait_cycles;
+            begin
+                @(negedge clk);
+                ARADDR = addr;
+                ARPROT = 3'b000;
+                ARVALID = 1'b1;
+                RREADY = 1'b1;
+                wait_cycles = 0;
+                @(posedge clk);
+                while(!(ARVALID=== 1'b1&&ARREADY===1'b1)) begin
+                    wait_cycles = wait_cycles + 1;
+                    if(wait_cycles >= 100)
+                        $fatal(1, "AR_TIMEOUT addr=%h time=%0t", addr, $time);
+                    @(posedge clk);
+                end
 
-    //Monitor
+                @(negedge clk);
+                ARVALID = 1'b0;
+                wait_cycles = 0;
+
+                @(posedge clk);
+                while(!(RVALID&&RREADY)) begin
+                    wait_cycles = wait_cycles + 1;
+                    if(wait_cycles >= 100)
+                        $fatal(1, "R_TIMEOUT addr=%h time=%0t", addr, $time);
+                    @(posedge clk);
+                end
+
+                if(RDATA!==expected_data)
+                $fatal(1, "READ_DATA_FATAL addr=%h actual=%h expected=%h", addr, RDATA, expected_data);
+                if(RRESP!==expected_resp)
+                $fatal(1, "READ_RESP_FATAL addr=%h actual=%h expected=%h", addr, RRESP, expected_resp);
+                $display("READ_OK addr=%h data=%h resp=%b",addr,RDATA,RRESP);
+
+                @(negedge clk);
+                RREADY = 1'b0;
+            end
+        endtask
+        // #endregion
+
+        // #region 带有读通道STALL的读操作检查
+        task automatic read_stall_check;
+            begin
+                @(negedge clk);
+                ARADDR = 8'h08;
+                ARPROT = 3'b000;
+                ARVALID = 1'b1;
+                RREADY =1'b0;
+
+                do @(posedge clk);
+                while(!(ARVALID === 1'b1 && ARREADY === 1'b1));
+
+                @(negedge clk);
+                ARVALID= 1'b0;
+
+                do @(posedge clk);
+                while (RVALID!== 1'b1);
+                
+                repeat(5) begin
+                    if(RVALID!== 1'b1)
+                        $fatal(1,"STALL_FAIL:RVALID dropped");
+                    if(RDATA!== 32'hA1B2C3D4)
+                        $fatal(1,"STALL_FAIL:RDATA = %h",RDATA);
+                    if(RRESP!== 2'b00)
+                        $fatal(1,"STALL_FAIL:RRESP = %b",RRESP);
+                    if(ARREADY!== 1'b0)
+                        $fatal(1,"STALL_FAIL:accepted anothor read");
+                    @(negedge clk);
+                    @(posedge clk);
+                end
+                @(negedge clk);
+                RREADY = 1'b1;
+
+                @(posedge clk);
+                if(RVALID!== 1'b1 || RDATA!==32'hA1B2C3D4 || RRESP!==2'b00)
+                    $fatal(1,"STALL_FAIL:response incorrect at handshake");
+                @(negedge clk);
+                RREADY = 1'b0;
+                if(RVALID!== 1'b0)
+                    $fatal(1,"STALL_FAIL:RVALID did not drop after handshake");
+                $display("READ_STALL_PASS");
+            end
+        endtask
+        // #endregion
+        
+        // #region 检查并接收写响应
+        task automatic check_b_response(input [1:0] expected_resp);
+            begin
+            // 调用本任务前，BREADY 应保持为 0
+            do @(posedge clk);
+            while (BVALID !== 1'b1);
+
+            // 故意不接收，连续观察 5 个下降沿
+            repeat (5) begin
+                @(negedge clk);
+                if (BVALID !== 1'b1)
+                    $fatal(1, "B_STALL_FAIL: BVALID dropped");
+                if (BRESP !== expected_resp)
+                    $fatal(1,
+                        "B_STALL_FAIL: actual=%b expected=%b",
+                        BRESP, expected_resp);
+                if (AWREADY !== 1'b0 ||
+                    WREADY  !== 1'b0)
+                    $fatal(1,
+                        "B_STALL_FAIL: accepted new write");
+            end
+
+            // 当前处于下降沿，开始允许接收
+            BREADY = 1'b1;
+
+            // 检查真正握手时的响应
+            @(posedge clk);
+            if (BVALID !== 1'b1 ||
+                BRESP  !== expected_resp)
+                $fatal(1, "B_RESPONSE_FAIL");
+
+            // 等 DUT 更新后检查响应已撤销
+            @(negedge clk);
+            BREADY = 1'b0;
+            if (BVALID !== 1'b0)
+                $fatal(1, "B_RESPONSE_FAIL: BVALID not cleared");
+            if (AWREADY !== 1'b1 ||
+                WREADY  !== 1'b1)
+                $fatal(1, "B_RESPONSE_FAIL: not ready again");
+            $display("B_RESPONSE_PASS");
+            end
+        endtask
+        // #endregion
+
+        // #region 写操作检查
+        task automatic write_and_check(input [7:0]  addr,input [31:0] data,input [3:0]  strb,input [1:0]  expected_resp);
+            begin
+                fork
+                    send_aw(addr);
+                    send_w(data, strb);
+                join
+
+                check_b_response(expected_resp);
+            end
+        endtask
+        // #endregion
+
+        // #region 带有delay的写操作检查
+        task automatic write_with_delay(
+            input [7:0]  addr,
+            input [31:0] data,
+            input [3:0]  strb,
+            input integer aw_delay,
+            input integer w_delay,
+            input [1:0]  expected_resp
+        );
+            begin
+                if (aw_delay < 0 || w_delay < 0)
+                    $fatal(1, "DRIVER_FAIL: negative delay");
+
+                fork
+                    begin
+                        repeat (aw_delay) @(negedge clk);
+                        send_aw(addr);
+                    end
+
+                    begin
+                        repeat (w_delay) @(negedge clk);
+                        send_w(data, strb);
+                    end
+                join
+
+                check_b_response(expected_resp);
+            end
+        endtask
+        // #endregion
+
+    // #endregion
+
+    // #region 7.Monitor
     always @(posedge clk or negedge reset)begin
         if (!reset) begin
             mon_cycle <= 0;
@@ -402,7 +598,7 @@ module tb_top;
             end
             if (ARVALID ===1'b1 && ARREADY === 1'b1)begin
                 mon_ar_count <= mon_ar_count + 1;
-                $display("MON cycle=%0d AR addr=%h prot=%b", mon_cycle, ARADDR, ARPROT);
+                $display("\nMON cycle=%0d AR addr=%h prot=%b", mon_cycle, ARADDR, ARPROT);
             end
             if (RVALID ===1'b1 && RREADY === 1'b1)begin
                 mon_r_count <= mon_r_count + 1;
@@ -410,9 +606,9 @@ module tb_top;
             end
         end
     end 
+    // #endregion
 
-    //为了验证模型的正确性，使用一个参考模型来记录期望的寄存器状态和响应。
-    // 该模型在每个时钟周期中根据AXI Lite接口的握手信号更新其状态
+    // #region 8.Ref Model + Scoreboard
     //使用阻塞赋值来确保在同一时钟周期内的操作顺序正确。
     always @(posedge clk or negedge reset) begin
         if(!reset)begin
@@ -474,11 +670,9 @@ module tb_top;
 
                 // 比对成功
                 sb_r_count = sb_r_count + 1;
-
                 $display(
                     "SB_R_PASS cycle=%0d addr=%h data=%h resp=%b",
                     mon_cycle, ref_araddr, RDATA, RRESP);
-
                 ref_r_pending = 1'b0;
             end
 
@@ -536,8 +730,369 @@ module tb_top;
             end
         end
     end
+    // #endregion
 
+    // #region 9.Testcases
 
+        // #region D9 Test
+            task automatic test_reset;
+                begin
+                    #12;
+                    reset = 1'b0;
+                    #1;
+                    check_idle_reset();
+
+                    repeat (2) begin
+                        @(posedge clk);
+                        #1;
+                        check_idle_reset();
+                    end
+
+                    @(negedge clk);
+                    reset = 1'b1;
+
+                    repeat (3) begin
+                        @(posedge clk);
+                        #1;
+                        check_idle_reset();
+                    end
+
+                    $display("D9_RESET_PASS\n");
+                end
+            endtask
+        // #endregion
+
+        // #region D10 Test
+            task automatic test_read;
+                begin
+                    read_and_check(8'h00,32'h00000000, RESP_OKAY);
+                    read_and_check(8'h04,32'h00000000, RESP_OKAY);
+                    read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
+                    read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
+
+                    read_and_check(8'h10,32'h00000000,2'b10);
+                    read_and_check(8'h14,32'h00000000,2'b10);
+
+                    read_stall_check();
+                    read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
+                    $display("D10_READ_PASS\n");
+                end
+            endtask
+        // #endregion
+
+        // #region D11 Test
+            task automatic test_aw_w_order;
+                begin
+                    send_aw(8'h04);
+                    if(uut.aw_full !== 1'b1 ||uut.awaddr_q !== 8'h04 || AWREADY !==1'b0 ||uut.w_full !== 1'b0 || WREADY !==1'b1)
+                        $fatal(1,"AW_FIRST_FAIL:buffer state incorrect");
+                    repeat(5) begin
+                        @(posedge clk);
+                        #1;
+                        if(BVALID !==1'b0)
+                            $fatal(1,"AW_FIRST_FAIL:premature response");
+                        if(uut.awaddr_q !== 8'h04)
+                            $fatal(1,"AW_FIRST_FAIL:address changed");
+                        if(uut.scratch_q !== 32'h0)
+                            $fatal(1,"AW_FIRST_FAIL:premature register write");
+                    end
+                    send_w(32'h12345678, 4'b1111);
+                    if(uut.aw_full !== 1'b1 ||
+                    uut.w_full !== 1'b1 || 
+                    uut.awaddr_q !== 8'h04 ||
+                    uut.wdata_q !== 32'h12345678 ||
+                    uut.wstrb_q !== 4'b1111 )
+                    $fatal(1,"AW_FIRST_FAIL:saved payload incorrect");
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h04, 32'h12345678, RESP_OKAY);
+                    reset_dut();
+                    send_w(32'h87654321, 4'b1111);
+                    if(uut.w_full !== 1'b1 || uut.wdata_q !== 32'h87654321 || uut.wstrb_q !== 4'b1111||AWREADY !== 1'b1||
+                    WREADY !== 1'b0||uut.aw_full !== 1'b0)
+                        $fatal(1,"W_FIRST_FAIL:buffer state incorrect");
+                    repeat(5) begin
+                        @(posedge clk);
+                        #1;
+                        if(BVALID !==1'b0)
+                            $fatal(1,"W_FIRST_FAIL:premature response");
+                        if(uut.wstrb_q !== 4'b1111)
+                            $fatal(1,"W_FIRST_FAIL:strobe changed");
+                        if(uut.wdata_q !== 32'h87654321)
+                            $fatal(1,"W_FIRST_FAIL:data changed");
+                        if(uut.scratch_q !== 32'h0)
+                            $fatal(1,"W_FIRST_FAIL:premature register write");
+                    end
+                    send_aw(8'h04);
+                    if(uut.aw_full !== 1'b1 ||
+                    uut.w_full !== 1'b1 || 
+                    uut.awaddr_q !== 8'h04 ||
+                    uut.wdata_q !== 32'h87654321 ||
+                    uut.wstrb_q !== 4'b1111 )
+                    $fatal(1,"W_FIRST_FAIL:saved payload incorrect");
+                    // 数据先到
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h04, 32'h87654321, RESP_OKAY);
+                    reset_dut();
+
+                    fork
+                        send_aw(8'h04);
+                        send_w(32'hAABBCCDD, 4'b1111);
+                    join
+                    if (uut.awaddr_q !== 8'h04 ||
+                        uut.wdata_q !== 32'hAABBCCDD ||
+                        uut.wstrb_q !== 4'b1111||
+                        uut.aw_full !== 1'b1 ||
+                        uut.w_full !== 1'b1)
+                        $fatal(1, "SIMULTANEOUS_FAIL: buffered payload incorrect");
+                    // 同拍到达
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
+                    $display("D11_AW_FIRST_PASS\n");
+                end
+            endtask
+        // #endregion
+
+        // #region D12 Test
+            task automatic test_write;
+                begin
+                    fork
+                    send_aw(8'h00);
+                    send_w(32'h5555AAAA, 4'b1111);
+                    join
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h00, 32'h5555AAAA, RESP_OKAY);
+
+                    $display("D12_WRITE_PASS\n");
+                end
+            endtask
+        // #endregion
+
+        // #region D13 Test
+            task automatic test_register_features;
+                begin
+                    reset_dut();
+                    send_aw(8'h04);
+                    send_w(32'h11223344, 4'b0000);
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h04, 32'h00000000, RESP_OKAY);
+                    send_aw(8'h04);
+                    send_w(32'hAABBCCDD, 4'b0101);
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h04, 32'h00BB00DD, RESP_OKAY);
+
+                    send_aw(8'h0C);
+                    send_w(32'h00000005, 4'b1111);
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+                    send_aw(8'h0C);
+                    send_w(32'h00000000, 4'b1111);
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+                    reset_dut();
+                    send_aw(8'h0C);
+                    send_w(32'hFFFFFFFF, 4'b0000);
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
+                    //ID只读测试
+                    send_aw(8'h08);
+                    send_w(32'h00000000, 4'b1111);
+                    check_b_response(RESP_SLVERR);
+                    read_and_check(8'h08,32'hA1B2C3D4, RESP_OKAY);
+                    reset_dut();
+                    // 非法写，预期错误响应
+                    send_aw(8'h10);
+                    send_w(32'h00000001, 4'b0000);
+                    check_b_response(RESP_SLVERR);
+                    send_aw(8'h01);
+                    send_w(32'h00000001, 4'b0000);
+                    check_b_response(RESP_SLVERR);
+                    // 中间不能复位：验证下一笔成功响应不会沿用旧错误
+                    send_aw(8'h0C);
+                    send_w(32'h00000005, 4'b1111);
+                    check_b_response(RESP_OKAY);
+                    read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+                    $display("D13_WRITE_PASS\n");
+                end
+            endtask
+        // #endregion
+
+        // #region D15 Test
+            task automatic test_write_delay;
+                begin
+                    write_with_delay(8'h04,32'h11223344,4'b1111, 0, 5, RESP_OKAY);
+                    read_and_check(8'h04, 32'h11223344, RESP_OKAY);
+                    write_with_delay(8'h04,32'h55667788,4'b1111, 5, 0, RESP_OKAY);
+                    read_and_check(8'h04, 32'h55667788, RESP_OKAY);
+                    write_with_delay(8'h04,32'hAABBCCDD,4'b1111, 0, 0, RESP_OKAY);
+                    read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
+                    $display("D15_WRITE_DELAY_PASS\n");
+                end
+            endtask
+        // #endregion
+
+        // #region D16 Test
+            task automatic test_recovery;
+                begin
+                    write_and_check(8'h04,32'h12345678,4'b1111,RESP_OKAY);
+                    reset_dut(1);
+                    //axi接口读取而非直接看寄存器，验证复位后能正常工作
+                    read_and_check(8'h00,32'h00000000, RESP_OKAY);
+                    read_and_check(8'h04,32'h00000000, RESP_OKAY);
+                    read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
+                    read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
+                    //复位后重新写入，再长复位
+                    write_and_check(8'h04,32'hAABBCCDD,4'b1111,RESP_OKAY);
+                    read_and_check(8'h04,32'hAABBCCDD, RESP_OKAY);
+                    reset_dut(4);
+                    read_and_check(8'h04,32'h00000000, RESP_OKAY);
+                    read_and_check(8'h08,32'hA1B2C3D4, RESP_OKAY);
+                    $display("D16_READ_RESET_PASS\n");
+                end
+            endtask
+        // #endregion
+
+        // #region D17 Test
+            task automatic test_monitor;
+                begin
+                    reset_dut();
+                    //地址先到
+                    write_with_delay(8'h04,32'h11223344,4'b1111, 0, 5, RESP_OKAY);
+                    read_and_check(8'h04, 32'h11223344, RESP_OKAY);
+                    //数据先到
+                    write_with_delay(8'h04,32'h55667788,4'b1111, 5, 0, RESP_OKAY);
+                    read_and_check(8'h04, 32'h55667788, RESP_OKAY);
+                    //同时发送
+                    write_with_delay(8'h04,32'hAABBCCDD,4'b1111, 0, 0, RESP_OKAY);
+                    read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
+                    @(negedge clk);//确保计数器更新已经完成
+                    $display("MON_SUMMARY AW=%0d W=%0d B=%0d AR=%0d R=%0d", mon_aw_count, mon_w_count, mon_b_count, mon_ar_count, mon_r_count);
+                    if(mon_aw_count !== 3 || mon_w_count !== 3 || mon_b_count !== 3 || mon_ar_count !== 3|| mon_r_count !== 3)
+                        $fatal(1,"MON_COUNT_FAIL");
+                    $display("D17_MONITOR_PASS\n");    
+                end
+            endtask
+        // #endregion
+
+        // #region D18 Test
+            task automatic test_reference_model;
+                begin
+                    reset_dut();
+                    write_and_check(
+                        8'h04, 32'h11223344, 4'b1111, RESP_OKAY
+                    );
+                    write_and_check(
+                        8'h04, 32'hAABBCCDD, 4'b0101, RESP_OKAY
+                    );
+                    read_and_check(8'h04, 32'h11BB33DD, RESP_OKAY);
+
+                    write_and_check(
+                        8'h0C, 32'h00000005, 4'b1111, RESP_OKAY
+                    );
+                    read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+
+                    // 检查模型自身是否按规格计算
+                    @(negedge clk);
+
+                    if (ref_ctrl    !== 32'h00000000 ||
+                        ref_scratch !== 32'h11BB33DD ||
+                        ref_flags   !== 32'h0000000A)
+                        $fatal(1, "REF_MODEL_STATE_FAIL");
+
+                    check_no_pending();
+
+                    $display("D18_MODEL_PASS\n");    
+                end
+            endtask
+        // #endregion
+
+        // #region D19 Test
+            task automatic test_scoreboard;
+                begin
+                    reset_dut();
+                    // 1. 正常写入
+                    write_and_check(8'h04, 32'h11223344,4'b1111, RESP_OKAY);
+
+                    // 2. 部分字节写入
+                    write_and_check(8'h04, 32'hAABBCCDD,4'b0101, RESP_OKAY);
+
+                    // 3. 读取部分写入结果
+                    read_and_check(8'h04, 32'h11BB33DD, RESP_OKAY);
+
+                    // 4. 写只读寄存器
+                    write_and_check(8'h08, 32'hFFFFFFFF,4'b1111, RESP_SLVERR);
+
+                    // 5. 错误响应之后进行合法 W1C 写入
+                    write_and_check(8'h0C, 32'h00000005,4'b1111, RESP_OKAY);
+
+                    // 6. 读取 FLAGS
+                    read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
+
+                    // 7. 非法地址读取
+                    read_and_check(8'h10, 32'h00000000, RESP_SLVERR);
+
+                    // 8. 读取 ID
+                    read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
+
+                    @(negedge clk);
+
+                    check_transaction_count(4, 4);
+
+                    // 检查是否还有未完成事务
+                    check_no_pending();
+
+                    $display("D19_SCOREBOARD_PASS\n");
+                end
+            endtask
+        // #endregion
+        
+        // #region D20 Test
+            task automatic test_driver;
+                begin
+                    reset_dut();
+                    // 1. AW先到
+                    axi_write(8'h04, 32'h11223344, 4'b1111, 0, 5);
+                    axi_read(8'h04);
+
+                    // 2. W先到，部分字节写入
+                    axi_write(8'h04, 32'hAABBCCDD, 4'b0101, 5, 0);
+                    axi_read(8'h04);
+
+                    // 3. AW/W同拍，零字节使能
+                    axi_write(8'h04, 32'hFFFFFFFF, 4'b0000);
+                    axi_read(8'h04);
+
+                    // 4. 写只读寄存器
+                    axi_write(8'h08, 32'hFFFFFFFF, 4'b1111);
+                    axi_read(8'h08);
+
+                    // 5. W1C写入
+                    axi_write(8'h0C, 32'h00000005, 4'b1111);
+                    axi_read(8'h0C);
+
+                    // 6. 非法地址
+                    axi_write(8'h10, 32'h12345678, 4'b1111);
+                    axi_read(8'h10);
+
+                    // 7. 非对齐地址
+                    axi_write(8'h01, 32'h87654321, 4'b1111);
+                    axi_read(8'h01);
+
+                    // 8. 检查非法写入是否影响其他寄存器
+                    axi_read(8'h04);
+                    axi_read(8'h00);
+
+                    @(negedge clk);
+                    check_transaction_count(7, 9);
+                    // 检查未完成事务
+                    check_no_pending();
+
+                    $display("D20_DRIVER_PASS\n");
+                end
+            endtask
+        // #endregion
+    // #endregion
+   
+    // #region 10.主initial
     initial begin
         clk = 1'b0;
         reset = 1'b1;
@@ -552,301 +1107,64 @@ module tb_top;
         ARPROT = 0;
         ARVALID = 0;
         RREADY = 0;
-    //region D9
-        #12;
-        reset = 1'b0;
-        #1;
-        check_idle_reset();
+        // 定向测试开始
+        $display("==============================");
+        $display("DIRECTED REGRESSION START");
+        $display("==============================");
+        // #region D9
+            test_reset;
+        // #endregion
+            
+        // #region D10
+            test_read;
+        // #endregion
 
-        repeat (2) begin
-            @(posedge clk);
-            #1;
-            check_idle_reset();
-        end
+        // #region D11
+            test_aw_w_order;
+        // #endregion
 
-        @(negedge clk);
-        reset = 1'b1;
+        // #region D12
+            test_write;
+        // #endregion
 
-        repeat (3) begin
-            @(posedge clk);
-            #1;
-            check_idle_reset();
-        end
+        // #region D13
+            test_register_features;
+        // #endregion
 
-        $display("D9_RESET_PASS");
-    //endregion
+        // #region D15
+            test_write_delay;
+        // #endregion
 
-    //region D10
-        read_and_check(8'h00,32'h00000000, RESP_OKAY);
-        read_and_check(8'h04,32'h00000000, RESP_OKAY);
-        read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
-        read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
+        // #region D16
+            test_recovery;
+        // #endregion
 
-        read_and_check(8'h10,32'h00000000,2'b10);
-        read_and_check(8'h14,32'h00000000,2'b10);
+        // #region D17
+            test_monitor;    
+        // #endregion 
+        
+        // #region D18
+            test_reference_model();
+        // #endregion
 
-        read_stall_check();
-        read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
-        $display("D10_READ_PASS");
-    //endregion
+        // #region D19
+            test_scoreboard();
+        // #endregion
 
-    //region D11
-        send_aw(8'h04);
-        if(uut.aw_full !== 1'b1 ||uut.awaddr_q !== 8'h04 || AWREADY !==1'b0 ||uut.w_full !== 1'b0 || WREADY !==1'b1)
-            $fatal(1,"AW_FIRST_FAIL:buffer state incorrect");
-        repeat(5) begin
-            @(posedge clk);
-            #1;
-            if(BVALID !==1'b0)
-                $fatal(1,"AW_FIRST_FAIL:premature response");
-            if(uut.awaddr_q !== 8'h04)
-                $fatal(1,"AW_FIRST_FAIL:address changed");
-            if(uut.scratch_q !== 32'h0)
-                $fatal(1,"AW_FIRST_FAIL:premature register write");
-        end
-        send_w(32'h12345678, 4'b1111);
-        if(uut.aw_full !== 1'b1 ||
-           uut.w_full !== 1'b1 || 
-           uut.awaddr_q !== 8'h04 ||
-           uut.wdata_q !== 32'h12345678 ||
-           uut.wstrb_q !== 4'b1111 )
-           $fatal(1,"AW_FIRST_FAIL:saved payload incorrect");
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h04, 32'h12345678, RESP_OKAY);
-        reset_dut();
-        send_w(32'h87654321, 4'b1111);
-        if(uut.w_full !== 1'b1 || uut.wdata_q !== 32'h87654321 || uut.wstrb_q !== 4'b1111||AWREADY !== 1'b1||
-           WREADY !== 1'b0||uut.aw_full !== 1'b0)
-            $fatal(1,"W_FIRST_FAIL:buffer state incorrect");
-        repeat(5) begin
-            @(posedge clk);
-            #1;
-            if(BVALID !==1'b0)
-                $fatal(1,"W_FIRST_FAIL:premature response");
-            if(uut.wstrb_q !== 4'b1111)
-                $fatal(1,"W_FIRST_FAIL:strobe changed");
-            if(uut.wdata_q !== 32'h87654321)
-                $fatal(1,"W_FIRST_FAIL:data changed");
-            if(uut.scratch_q !== 32'h0)
-                $fatal(1,"W_FIRST_FAIL:premature register write");
-        end
-        send_aw(8'h04);
-        if(uut.aw_full !== 1'b1 ||
-           uut.w_full !== 1'b1 || 
-           uut.awaddr_q !== 8'h04 ||
-           uut.wdata_q !== 32'h87654321 ||
-           uut.wstrb_q !== 4'b1111 )
-           $fatal(1,"W_FIRST_FAIL:saved payload incorrect");
-        // 数据先到
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h04, 32'h87654321, RESP_OKAY);
-        reset_dut();
-
-        fork
-            send_aw(8'h04);
-            send_w(32'hAABBCCDD, 4'b1111);
-        join
-        if (uut.awaddr_q !== 8'h04 ||
-            uut.wdata_q !== 32'hAABBCCDD ||
-            uut.wstrb_q !== 4'b1111||
-            uut.aw_full !== 1'b1 ||
-            uut.w_full !== 1'b1)
-            $fatal(1, "SIMULTANEOUS_FAIL: buffered payload incorrect");
-        // 同拍到达
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
-        $display("D11_AW_FIRST_PASS");
-    //endregion
-
-    //region D12
-        fork
-        send_aw(8'h00);
-        send_w(32'h5555AAAA, 4'b1111);
-        join
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h00, 32'h5555AAAA, RESP_OKAY);
-
-        $display("D12_WRITE_PASS");
-    //endregion
-
-    //region D13
-        reset_dut();
-        send_aw(8'h04);
-        send_w(32'h11223344, 4'b0000);
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h04, 32'h00000000, RESP_OKAY);
-        send_aw(8'h04);
-        send_w(32'hAABBCCDD, 4'b0101);
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h04, 32'h00BB00DD, RESP_OKAY);
-
-        send_aw(8'h0C);
-        send_w(32'h00000005, 4'b1111);
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
-        send_aw(8'h0C);
-        send_w(32'h00000000, 4'b1111);
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
-        reset_dut();
-        send_aw(8'h0C);
-        send_w(32'hFFFFFFFF, 4'b0000);
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
-        //ID只读测试
-        send_aw(8'h08);
-        send_w(32'h00000000, 4'b1111);
-        check_b_response(RESP_SLVERR);
-        read_and_check(8'h08,32'hA1B2C3D4, RESP_OKAY);
-        reset_dut();
-        // 非法写，预期错误响应
-        send_aw(8'h10);
-        send_w(32'h00000001, 4'b0000);
-        check_b_response(RESP_SLVERR);
-        send_aw(8'h01);
-        send_w(32'h00000001, 4'b0000);
-        check_b_response(RESP_SLVERR);
-        // 中间不能复位：验证下一笔成功响应不会沿用旧错误
-        send_aw(8'h0C);
-        send_w(32'h00000005, 4'b1111);
-        check_b_response(RESP_OKAY);
-        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
-        $display("D13_WRITE_PASS");
-    //endregion
-
-    //region D15
-        write_with_delay(8'h04,32'h11223344,4'b1111, 0, 5, RESP_OKAY);
-        read_and_check(8'h04, 32'h11223344, RESP_OKAY);
-        write_with_delay(8'h04,32'h55667788,4'b1111, 5, 0, RESP_OKAY);
-        read_and_check(8'h04, 32'h55667788, RESP_OKAY);
-        write_with_delay(8'h04,32'hAABBCCDD,4'b1111, 0, 0, RESP_OKAY);
-        read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
-        $display("D15_WRITE_DELAY_PASS");
-    //endregion
-
-    //region D16
-        write_and_check(8'h04,32'h12345678,4'b1111,RESP_OKAY);
-        reset_dut(1);
-        //axi接口读取而非直接看寄存器，验证复位后能正常工作
-        read_and_check(8'h00,32'h00000000, RESP_OKAY);
-        read_and_check(8'h04,32'h00000000, RESP_OKAY);
-        read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
-        read_and_check(8'h0C, 32'h0000000F, RESP_OKAY);
-        //复位后重新写入，再长复位
-        write_and_check(8'h04,32'hAABBCCDD,4'b1111,RESP_OKAY);
-        read_and_check(8'h04,32'hAABBCCDD, RESP_OKAY);
-        reset_dut(4);
-        read_and_check(8'h04,32'h00000000, RESP_OKAY);
-        read_and_check(8'h08,32'hA1B2C3D4, RESP_OKAY);
-        $display("D16_READ_RESET_PASS");
-    //endregion
-
-    //region D17
-        reset_dut();
-
-        //地址先到
-        write_with_delay(8'h04,32'h11223344,4'b1111, 0, 5, RESP_OKAY);
-        read_and_check(8'h04, 32'h11223344, RESP_OKAY);
-        //数据先到
-        write_with_delay(8'h04,32'h55667788,4'b1111, 5, 0, RESP_OKAY);
-        read_and_check(8'h04, 32'h55667788, RESP_OKAY);
-        //同时发送
-        write_with_delay(8'h04,32'hAABBCCDD,4'b1111, 0, 0, RESP_OKAY);
-        read_and_check(8'h04, 32'hAABBCCDD, RESP_OKAY);
-        @(negedge clk);//确保计数器更新已经完成
-        $display("MON_SUMMARY AW=%0d W=%0d B=%0d AR=%0d R=%0d", mon_aw_count, mon_w_count, mon_b_count, mon_ar_count, mon_r_count);
-        if(mon_aw_count !== 3 || mon_w_count !== 3 || mon_b_count !== 3 || mon_ar_count !== 3|| mon_r_count !== 3)
-            $fatal(1,"MON_COUNT_FAIL");
-        $display("D17_MONITOR_PASS");
-    //endregion 
-    
-    //region D18
-        reset_dut();
-
-        write_and_check(
-            8'h04, 32'h11223344, 4'b1111, RESP_OKAY
-        );
-        write_and_check(
-            8'h04, 32'hAABBCCDD, 4'b0101, RESP_OKAY
-        );
-        read_and_check(8'h04, 32'h11BB33DD, RESP_OKAY);
-
-        write_and_check(
-            8'h0C, 32'h00000005, 4'b1111, RESP_OKAY
-        );
-        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
-
-        // 检查模型自身是否按规格计算
-        @(negedge clk);
-
-        if (ref_ctrl    !== 32'h00000000 ||
-            ref_scratch !== 32'h11BB33DD ||
-            ref_flags   !== 32'h0000000A)
-            $fatal(1, "REF_MODEL_STATE_FAIL");
-
-        if (ref_aw_seen   !== 1'b0 ||
-            ref_w_seen    !== 1'b0 ||
-            ref_b_pending !== 1'b0 ||
-            ref_r_pending !== 1'b0)
-            $fatal(1, "REF_MODEL_PENDING_FAIL");
-
-        $display("D18_MODEL_PASS");
-    //endregion
-
-    //region D19
-        reset_dut();
-        // 1. 正常写入
-        write_and_check(8'h04, 32'h11223344,4'b1111, RESP_OKAY);
-
-        // 2. 部分字节写入
-        write_and_check(8'h04, 32'hAABBCCDD,4'b0101, RESP_OKAY);
-
-        // 3. 读取部分写入结果
-        read_and_check(8'h04, 32'h11BB33DD, RESP_OKAY);
-
-        // 4. 写只读寄存器
-        write_and_check(8'h08, 32'hFFFFFFFF,4'b1111, RESP_SLVERR);
-
-        // 5. 错误响应之后进行合法 W1C 写入
-        write_and_check(8'h0C, 32'h00000005,4'b1111, RESP_OKAY);
-
-        // 6. 读取 FLAGS
-        read_and_check(8'h0C, 32'h0000000A, RESP_OKAY);
-
-        // 7. 非法地址读取
-        read_and_check(8'h10, 32'h00000000, RESP_SLVERR);
-
-        // 8. 读取 ID
-        read_and_check(8'h08, 32'hA1B2C3D4, RESP_OKAY);
-
-        @(negedge clk);
-
-        $display("SB_SUMMARY B=%0d R=%0d",
-                sb_b_count, sb_r_count);
-
-        // 检查比对数量
-        if(sb_b_count !== 4 || sb_r_count !== 4)
-            $fatal(1, "SB_COUNT_FAIL");
-
-        // 检查 Monitor 与 Scoreboard 数量是否一致
-        if(sb_b_count !== mon_b_count ||
-        sb_r_count !== mon_r_count)
-            $fatal(1, "SB_MONITOR_COUNT_FAIL");
-
-        // 检查是否还有未完成事务
-        if(ref_aw_seen   !== 1'b0 ||
-        ref_w_seen    !== 1'b0 ||
-        ref_b_pending !== 1'b0 ||
-        ref_r_pending !== 1'b0)
-            $fatal(1, "SB_PENDING_FAIL");
-
-        $display("D19_SCOREBOARD_PASS");
-    //endregion
+        // #region D20
+            test_driver(); 
+        // #endregion
+        $display("==============================");
+        $display("ALL_DIRECTED_TESTS_PASS");
+        $display("==============================");
         $finish;
     end
-
+    // #endregion
+    
+    // #region 11.全局超时保护
     initial begin
         #10000;
         $fatal(1, "TB timeout");
     end
+    // #endregion
 endmodule
