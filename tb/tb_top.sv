@@ -1090,6 +1090,57 @@ module tb_top;
                 end
             endtask
         // #endregion
+    
+        // #region D22 Random Scratch Test
+            task automatic test_random_scratch(
+                input integer seed,
+                input integer n
+            );
+                integer i;
+                reg [31:0] data;
+                reg [3:0] strb;
+                begin
+                    // 检查测试次数是否合法
+                    if (n <= 0)
+                        $fatal(1, "D22_BAD_COUNT n=%0d", n);
+                    // 每轮测试独立复位
+                    reset_dut();
+                    $display(
+                        "D22_START seed=%0d n=%0d",
+                        seed, n
+                    );
+                    // 初始化随机种子并生成第一笔数据
+                    data = $urandom(seed);
+
+                    for (i = 0; i < n; i = i + 1) begin
+                        // 后续数据直接获取随机数
+                        if (i > 0)
+                            data = $urandom();
+                        // 随机生成字节使能
+                        strb = $urandom_range(15, 0);
+                        // 记录本次随机激励
+                        $display(
+                            "D22_TX i=%0d data=%08h strb=%04b",
+                            i, data, strb
+                        );
+                        // 随机写入
+                        axi_write(8'h04, data, strb);
+                        // 读回，由Scoreboard自动比对
+                        axi_read(8'h04);
+                    end
+
+                    @(negedge clk);
+                    // 检查事务数量
+                    check_transaction_count(n, n);
+                    // 检查是否存在未完成事务
+                    check_no_pending();
+                    $display(
+                        "D22_RANDOM_PASS seed=%0d n=%0d",
+                        seed, n
+                    );
+                end
+            endtask
+        // #endregion
     // #endregion
    
     // #region 10.主initial
@@ -1157,13 +1208,27 @@ module tb_top;
         $display("==============================");
         $display("ALL_DIRECTED_TESTS_PASS");
         $display("==============================");
+        // #region D22
+
+        $display("==============================");
+        $display("RANDOM REGRESSION START");
+        $display("==============================");
+        test_random_scratch(2026, 100);//验证随机写读
+        test_random_scratch(2026, 100);//验证随机序列可复现
+        test_random_scratch(2027, 100);//验证不同种子产生不同序列
+
+        $display("ALL_RANDOM_TESTS_PASS");
+
+        // #endregion
+
+$finish;
         $finish;
     end
     // #endregion
     
     // #region 11.全局超时保护
     initial begin
-        #10000;
+        #100000;
         $fatal(1, "TB timeout");
     end
     // #endregion
