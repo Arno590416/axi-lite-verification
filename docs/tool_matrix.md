@@ -5,5 +5,5 @@
 | T2 interface 与 clocking block | 后续添加 | 未测 | 未测 | 暂时跳过 |
 | T3 class 与约束随机 | 后续添加 | 未测 | 未测 | 进阶阶段 |
 | T4 SVA 断言 | 后续添加 | 未测 | 未测 | 学到断言时再测 |
-| T5 covergroup | 后续添加 | 未测 | 未测 | 学到覆盖率时再测 |
+| T5 covergroup | tb_top.sv | 未测 | 通过 | covergroup、sample() 和 get_inst_coverage() |
 | T6 UVM | 后续添加 | 未测 | 未测 | 进阶阶段 |

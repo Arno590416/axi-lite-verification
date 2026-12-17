@@ -284,11 +284,13 @@ module tb_top;
         // #endregion
 
         // #region 接收写响应
-        task automatic recv_b;
+        task automatic recv_b(input integer b_stall=0 );
             integer wait_cycles;
-
             begin
                 @(negedge clk);
+                if(b_stall < 0)
+                    $fatal(1, "BAD_B_STALL");
+                repeat(b_stall) @(negedge clk);
                 BREADY = 1'b1;
 
                 wait_cycles = 0;
@@ -314,7 +316,8 @@ module tb_top;
 
         // #region AXI 读操作
         task automatic axi_read(
-            input [7:0] addr
+            input [7:0] addr,
+            input integer r_stall = 0 //因为ARREADY只在未完成读响应时为低，通常不会测背压
         );
             integer wait_cycles;
             begin
@@ -323,7 +326,9 @@ module tb_top;
                 ARADDR  = addr;
                 ARPROT  = 3'b000;
                 ARVALID = 1'b1;
-                RREADY  = 1'b1;
+                if(r_stall < 0)
+                    $fatal(1,"BAD_R_STALL");
+                RREADY = (r_stall == 0);
                 // 等待 AR 握手
                 wait_cycles = 0;
 
@@ -340,6 +345,9 @@ module tb_top;
                 // 撤销 ARVALID
                 @(negedge clk);
                 ARVALID = 1'b0;
+
+                repeat (r_stall) @(negedge clk);
+                RREADY = 1'b1;
                 // 等待 R 握手
                 wait_cycles = 0;
 
@@ -365,7 +373,8 @@ module tb_top;
             input [31:0] data,
             input [3:0]  strb,
             input integer aw_delay = 0,
-            input integer w_delay  = 0
+            input integer w_delay  = 0,
+            input integer b_stall  = 0
         );
 
             begin
@@ -384,7 +393,7 @@ module tb_top;
                     end
 
                 join
-                recv_b();
+                recv_b(b_stall);
 
                 $display(
                     "DRV_WRITE_DONE addr=%h data=%h strb=%b",
@@ -574,6 +583,19 @@ module tb_top;
     // #endregion
 
     // #region 7.Monitor
+    //D24: sample WSTRB only during the dedicated SCRATCH test
+    bit cov_enable = 0;//控制是否开启覆盖率采样
+    bit [15:0] strb_seen;//记录具体哪些 WSTRB 已经出现 是位图Bitmap
+    integer cov_samples;//记录实际采样次数
+
+    covergroup cg_wstrb;
+        option.per_instance = 1;
+        cp_strb: coverpoint WSTRB {
+            bins masks[] ={[0:15]};
+        }
+    endgroup
+    cg_wstrb strb_cov = new();
+
     always @(posedge clk or negedge reset)begin
         if (!reset) begin
             mon_cycle <= 0;
@@ -591,6 +613,13 @@ module tb_top;
             if (WVALID ===1'b1 && WREADY === 1'b1)begin
                 mon_w_count <= mon_w_count + 1;
                 $display("MON cycle=%0d W data=%h strb=%b", mon_cycle, WDATA, WSTRB);
+                if(cov_enable)begin
+                    if(^WSTRB === 1'bx)//归约异或，
+                        $fatal(1,"D24_UNKNOWN_WSTRB");
+                    strb_cov.sample();
+                    strb_seen[WSTRB] <= 1'b1;
+                    cov_samples <= cov_samples + 1;
+                end
             end
             if (BVALID ===1'b1 && BREADY === 1'b1)begin
                 mon_b_count <= mon_b_count + 1;
@@ -607,7 +636,37 @@ module tb_top;
         end
     end 
     // #endregion
+    integer b_stalls,r_stalls;
+    reg b_held;
+    reg r_held;
+    reg [1:0] saved_bresp;
+    reg [33:0] saved_r;
 
+    always@(posedge clk or negedge reset)begin
+        if(!reset)begin
+            b_stalls <= 0;
+            r_stalls <= 0;
+            b_held <= 1'b0;
+            r_held <= 1'b0;
+        end else begin
+            //检查B/R通道是否遵守“阻塞时保持稳定”的规则
+            if(b_held && (BVALID !== 1'b1 || BRESP !== saved_bresp))
+                $fatal(1,"B_HOLD_FAIL cycle=%0d",mon_cycle);
+            if(r_held && (RVALID !== 1'b1 || {RDATA,RRESP} !== saved_r))
+                $fatal(1,"R_HOLD_FAIL cycle=%0d",mon_cycle);
+            //记录阻塞
+            b_held <= (BVALID === 1'b1 && BREADY === 1'b0);
+            r_held <= (RVALID === 1'b1 && RREADY === 1'b0);
+            if(BVALID === 1'b1 && BREADY === 1'b0)begin
+                saved_bresp <= BRESP;
+                b_stalls <= b_stalls + 1;
+            end
+            if(RVALID === 1'b1 && RREADY === 1'b0)begin
+                saved_r <= {RDATA,RRESP};
+                r_stalls <= r_stalls + 1;
+            end
+        end 
+    end
     // #region 8.Ref Model + Scoreboard
     //使用阻塞赋值来确保在同一时钟周期内的操作顺序正确。
     always @(posedge clk or negedge reset) begin
@@ -680,7 +739,7 @@ module tb_top;
             //放在写提交之前，实现同拍读写返回写前值
             if(ARVALID === 1'b1 && ARREADY === 1'b1)begin
                 ref_r_pending = 1'b1;
-                exp_rresp = RESP_OKAY;
+                exp_rresp = RESP_OKAY;//默认返回OKAY
                 ref_araddr = ARADDR;
                 case(ARADDR)
                     8'h00:exp_rdata = ref_ctrl;
@@ -689,7 +748,7 @@ module tb_top;
                     8'h0C:exp_rdata = ref_flags;
                     default:begin
                         exp_rdata = 32'h00000000;
-                        exp_rresp = RESP_SLVERR;
+                        exp_rresp = RESP_SLVERR;//读非法地址，返回SLVERR
                     end
                 endcase
                 $display("REF_READ addr=%h expected_data=%h expected_resp=%b", ARADDR, exp_rdata, exp_rresp);
@@ -700,12 +759,12 @@ module tb_top;
                             {8{ref_wstrb[2]}},
                             {8{ref_wstrb[1]}},
                             {8{ref_wstrb[0]}} };//ref model采用掩码表达式
-                exp_bresp = RESP_OKAY;
+                exp_bresp = RESP_OKAY;//默认返回OKAY
                 case(ref_awaddr)
                     8'h00:ref_ctrl = (ref_ctrl & ~ref_mask) | (ref_wdata & ref_mask);
                     8'h04:ref_scratch = (ref_scratch & ~ref_mask) | (ref_wdata & ref_mask);
                     8'h0C:ref_flags = (ref_flags & ~(ref_wdata & ref_mask)); 
-                    default:exp_bresp = RESP_SLVERR;
+                    default:exp_bresp = RESP_SLVERR;//写入非法地址，返回SLVERR
                 endcase
 
                 ref_aw_seen = 1'b0;
@@ -1141,6 +1200,70 @@ module tb_top;
                 end
             endtask
         // #endregion
+
+        // #region D23
+            task automatic test_random_timing(input integer seed,input integer n);
+                integer i,aw_d,w_d,b_d,r_d;
+                integer b_before,r_before;
+                reg [31:0] data;
+                reg [3:0] strb;
+                begin
+                    if(n <= 0) $fatal(1,"D23_BAD_COUNT");
+                    reset_dut();
+                    data = $urandom(seed);
+                    for (i=0;i<n;i=i+1)begin
+                        if(i>0) data = $urandom();
+                        strb = $urandom_range(15,0);
+                        aw_d = $urandom_range(5,0);
+                        w_d = $urandom_range(5,0);
+                        b_d = $urandom_range(5,0);
+                        r_d = $urandom_range(5,0);
+                        $display("D23_TX seed=%0d i=%0d data=%08h strb=%04b aw=%0d w=%0d b=%0d r=%0d",seed,i,data,strb,aw_d,w_d,b_d,r_d);
+                        b_before = b_stalls;
+                        r_before = r_stalls;
+                        axi_write(8'h04,data,strb,aw_d,w_d,b_d);
+                        axi_read(8'h04,r_d);
+                        if(b_stalls - b_before !== b_d || r_stalls - r_before !== r_d)
+                            $fatal(1,"D23_STALL_FAIL i=%0d actual_b=%0d actual_r=%0d",i,b_stalls - b_before,r_stalls - r_before);
+                    end
+                    check_transaction_count(n,n);
+                    check_no_pending();
+                    $display("D23_TIMING_PASS seed=%0d B_stalls=%0d R_stalls=%0d",seed,b_stalls,r_stalls);
+                end
+            endtask
+        // #endregion
+
+        // #region D24
+            task automatic test_wstrb_coverage;
+                integer i,added;
+                begin
+                    strb_seen = 16'h0000;
+                    cov_samples = 0;
+                    cov_enable = 1'b1;
+                    test_random_scratch(2027, 100);
+
+                    $display("D24_BEFORE samples=%0d seen=%04h coverage=%0.2f%%",
+                                         cov_samples,strb_seen,strb_cov.get_inst_coverage());
+                    if(cov_samples !==100)
+                        $fatal(1,"D24_SAMPLE_COUNT_FAIL, samples=%0d",cov_samples);
+                    added = 0;
+                    for(i=0;i<16;i=i+1)begin
+                        if(strb_seen[i] !== 1'b1)begin
+                            $display("D24_HOLE strb=%04b",i[3:0]);
+                            axi_write(8'h04,32'hA5C3_5A96, i[3:0]);
+                            axi_read(8'h04);
+                            added = added + 1;
+                        end
+                    end
+                    cov_enable = 0;
+                    check_transaction_count(100 + added, 100 + added);
+                    check_no_pending();
+                    if(cov_samples !== 100 + added || strb_seen !== 16'hFFFF || strb_cov.get_inst_coverage() < 100.0)
+                        $fatal(1,"D24_COVERAGE_FAIL");
+                    $display("D24_WSTRB_PASS samples=%0d added=%0d coverage=%0.2f%%",cov_samples,added,strb_cov.get_inst_coverage());
+                end
+            endtask
+        // #endregion
     // #endregion
    
     // #region 10.主initial
@@ -1209,19 +1332,23 @@ module tb_top;
         $display("ALL_DIRECTED_TESTS_PASS");
         $display("==============================");
         // #region D22
-
         $display("==============================");
         $display("RANDOM REGRESSION START");
         $display("==============================");
         test_random_scratch(2026, 100);//验证随机写读
         test_random_scratch(2026, 100);//验证随机序列可复现
         test_random_scratch(2027, 100);//验证不同种子产生不同序列
-
-        $display("ALL_RANDOM_TESTS_PASS");
-
         // #endregion
 
-$finish;
+        // #region D23
+        test_random_timing(2028, 100);
+        $display("ALL_RANDOM_TESTS_PASS");
+        // #endregion
+
+        // #region D24
+        test_wstrb_coverage();
+        $display("ALL_COVERAGE_TESTS_PASS");
+        // #endregion
         $finish;
     end
     // #endregion
