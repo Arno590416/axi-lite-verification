@@ -2,7 +2,9 @@
 
 这个仓库记录我从基础 Verilog/SystemVerilog 实验，逐步搭建 AXI4-Lite 寄存器外设自检验证平台的学习过程。
 
-已完成 AXI4-Lite 寄存器外设和基于 SystemVerilog task 的自检验证环境。D21 定向回归包含 11 组测试，Scoreboard 通过了 35 次写响应和 47 次读响应比对。下一阶段将加入可复现的随机激励和覆盖统计。
+用 SystemVerilog 实现了一个 32 位 AXI4-Lite 寄存器外设和自检验证环境。当前 `tb_top` 覆盖定向读写、随机背压、同地址并发读写与事务中途复位。
+
+[外设规格](docs/spec_v1.md) · [测试计划](docs/test_plan.md) · [第四周回归报告](results/week4_regression.md) · [D28 多种子复现实验](docs/d28_regression.md)
 
 ## 当前进度
 
@@ -23,7 +25,11 @@
 | D18 至 D19 | 独立参考模型预测读写结果，Scoreboard 比对 B/R 响应 | 通过，曾用错误 ID 期望值验证检错能力 |
 | D20 | 新的读写 Driver 无需手填期望值 | 7 写、9 读通过 |
 | D21 | 将定向测试封装为 task，提取事务计数与未完成事务检查 | 11 组回归通过 |
-| D22 起 | 可复现的随机激励、随机时序与功能覆盖 | 计划中 |
+| D22～D23 | 固定种子随机写读、AW/W 独立延迟、B/R 背压与稳定性检查 | 3 轮数据测试和 1 轮时序测试通过 |
+| D24～D25 | SCRATCH 字节使能覆盖、两个 RW 地址与 WSTRB 交叉覆盖 | 16/16 和 32/32 |
+| D26 | 比较写提交前、同拍、后一拍的读快照 | 旧值、旧值、新值，3 组通过 |
+| D27 | 仅 AW、仅 W、B 背压、R 背压时复位 | 4 组均恢复正常读写 |
+| D28 | 周回归、错误写隔离与 10 个种子的扩展实验 | 扩展用例在独立副本中通过，见回归报告 |
 
 ## 工具环境
 
@@ -59,7 +65,7 @@ axi_lite_verify/
 │   ├── axi_lite_basic.md    协议笔记
 │   ├── learing_log*.md      学习过程及 Bug 记录
 │   └── images/             读写时序图
-└── results/                用于保存精选测试证据
+└── results/                第四周回归报告与逐种子统计
 ```
 
 ## 外设规格
@@ -84,36 +90,31 @@ axi_lite_verify/
 3. 保存源码，使用已配置的插件仿真按钮重新编译并运行。
 4. 查看日志中的通过标志和错误信息。插件显示运行结束并不等于测试通过。
 
-### D21 定向回归基线
+### 第四周回归基线
 
-2026-12-15 使用 XSIM 2025.2 完成定向回归，仿真在 5300 ns 结束。以下是从日志中提取的阶段标志。
+当前主流程以 D27 结束。检查下列标志是否依次出现，并确认没有 Fatal 或 ERROR。默认参数下仿真在 53,930 ns 结束。D28 的 10 个种子在独立副本中执行，未计入本表。
 
 ```text
-D9_RESET_PASS
-D10_READ_PASS
-D11_AW_FIRST_PASS
-D12_WRITE_PASS
-D13_WRITE_PASS
-D15_WRITE_DELAY_PASS
-D16_READ_RESET_PASS
-D17_MONITOR_PASS
-D18_MODEL_PASS
-D19_SCOREBOARD_PASS
-D20_DRIVER_PASS
 ALL_DIRECTED_TESTS_PASS
+ALL_RANDOM_TESTS_PASS
+ALL_COVERAGE_TESTS_PASS
+D26_CONCURRENCY_PASS
+D27_RESET_RECOVERY_PASS
 ```
 
 | 整场仿真的响应 | Monitor 握手次数 | Scoreboard 比对通过次数 |
 |---|---:|---:|
-| 写响应 B | 35 | 35 |
-| 读响应 R | 47 | 47 |
+| 写响应 B | 578 | 578 |
+| 读响应 R | 609 | 609 |
 
-表中数字来自完整日志。Monitor 和 Scoreboard 的计数器会在复位时清零，所以最后一组的 `COUNT_PASS writes=7 reads=9` 只统计 D20。增加新测试后，整场仿真的时间和次数会随之变化。
+统计依据是完整日志中的握手与比对记录。Monitor 和 Scoreboard 在复位时清零，最后一组的 `COUNT_PASS writes=1 reads=6` 只统计最后一次复位后的访问。复位取消了部分尚未完成的请求，详见[通道计数说明](results/week4_regression.md)。
 
 ## 验证环境
 
-- **测试用例与 Driver** 在 [tb_top.sv](tb/tb_top.sv) 的主 `initial` 中按顺序调用 11 个测试 task。新用例通过 `axi_write` 和 `axi_read` 发起访问，可分别指定 AW 和 W 的发送延迟。部分早期用例沿用前序状态，复现基线时应保持调用顺序。
+- **测试用例与 Driver** 在 [tb_top.sv](tb/tb_top.sv) 中先执行 11 组定向测试，再执行随机、覆盖、并发与复位测试。`axi_write` 和 `axi_read` 支持设置 AW/W 发送延迟与 B/R 接收延迟。部分早期用例沿用前序状态，复现基线时应保持调用顺序。
 - **Monitor** 在上升沿记录 AW、W、B、AR、R 五个通道实际完成的握手。背压期间不会重复计数。
+- **协议检查器** 若上一拍响应受阻，下一拍检查 VALID 和响应载荷保持稳定，包含最终握手拍。
+- **功能覆盖** D24 在 W 握手时采样 WSTRB。D25 用已配对的写地址与字节使能采样，支持 W 先于 AW 到达。
 - **参考模型** 独立采样总线握手，保存 AW 和 W，用字节掩码计算写入结果，在 AR 握手时保存读快照。模型不读取 DUT 内部寄存器。
 - **Scoreboard** 在 B 握手时检查 BRESP，在 R 握手时检查 RRESP 和 RDATA。没有对应期望记录的响应握手也会触发报错。测试结束时可调用 `check_transaction_count` 和 `check_no_pending` 核对数量和未完成事务。
 
@@ -129,7 +130,6 @@ ALL_DIRECTED_TESTS_PASS
 - 错误写之后紧接合法 FLAGS 写，成功响应不继承之前的错误码。
 
 
-部分早期定向用例仍直接观察 DUT 内部状态或使用手填期望值，保留了背压稳定性等专项检查。当前复位测试在驱动任务结束后执行。尚未验证事务中途复位，也未统计全部 16 种 WSTRB 的覆盖情况。
 
 
 ## 学习记录
@@ -145,6 +145,9 @@ ALL_DIRECTED_TESTS_PASS
 - [发送延迟、复位与 Monitor](docs/learing_log7.md)
 - [参考模型、Scoreboard 与故障注入](docs/learing_log8.md)
 - [Driver 解耦与定向回归](docs/learing_log9.md)
+- [随机种子与激励复现](docs/learing_log10.md)
+- [随机背压与功能覆盖](docs/learing_log11.md)
+- [交叉覆盖、读快照与中途复位](docs/learing_log12.md)
 - [AXI4-Lite 协议笔记](docs/axi_lite_basic.md)
 - [测试计划](docs/test_plan.md)
 
@@ -152,8 +155,8 @@ ALL_DIRECTED_TESTS_PASS
 
 ## 下一阶段目标
 
-1. 使用固定种子生成随机写数据与字节使能，记录事务序号并验证激励可复现。
-2. 引入随机延迟与响应背压，统计功能覆盖并补充遗漏场景。
-3. 验证并发读写、同地址读快照和事务中途复位。
+1. 将稳定性检查扩展到 AW、W、AR，主动制造请求通道等待并验证检错能力。
+2. 检查过早、重复、缺失的响应与未知值，补充不同地址并行读写。
+3. 按实际握手汇总覆盖情况，保留故障注入前后的回归证据。
 
 

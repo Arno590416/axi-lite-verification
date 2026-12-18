@@ -1332,8 +1332,234 @@ cg_addr_strb cov25 = new();
             end
         endtask
         // #endregion
+    
+        // #region D26
+            task automatic test_rw_snapshot(input integer gap);
+                reg [31:0] expected;
+                begin
+                    if (gap < 0 || gap > 2)
+                        $fatal(1, "D26_BAD_GAP gap=%0d", gap);
+
+                    reset_dut();
+                    axi_write(8'h04, 32'h1122_3344, 4'b1111);
+                    expected = (gap <= 1) ? 32'h1122_3344 : 32'hAABB_CCDD;
+                    $display("D26_START gap=%0d", gap);
+
+                    fork
+                        axi_write(8'h04, 32'hAABB_CCDD, 4'b1111, 0, 0, 5);
+                        begin
+                            repeat (gap) @(negedge clk);
+                            axi_read(8'h04, 2);
+                        end
+                        begin
+                            @(negedge clk);//写任务等到下降沿才会赋值
+                            @(posedge clk);//该上升沿才握手
+                            if ({AWVALID, AWREADY, WVALID, WREADY} !== 4'b1111 ||
+                                AWADDR !== 8'h04)
+                                $fatal(1, "D26_AW_W_MISSED gap=%0d", gap);
+
+                            repeat (gap) @(posedge clk);//检查AR握手
+                            if ({ARVALID, ARREADY} !== 2'b11 || ARADDR !== 8'h04)
+                                $fatal(1, "D26_AR_MISSED gap=%0d", gap);
+                            $display("D26_AR gap=%0d cycle=%0d", gap, mon_cycle);
+
+                            repeat (3) @(posedge clk);
+                            if ({RVALID, RREADY, BVALID, BREADY} !== 4'b1110)
+                                $fatal(1, "D26_OVERLAP_FAIL gap=%0d", gap);
+                            if (RDATA !== expected || RRESP !== RESP_OKAY)
+                                $fatal(1, "D26_SNAPSHOT_FAIL gap=%0d exp=%h got=%h",
+                                    gap, expected, RDATA);
+                            $display("D26_R gap=%0d cycle=%0d data=%h", gap, mon_cycle, RDATA);
+                        end
+                    join
+
+                    read_and_check(8'h04, 32'hAABB_CCDD, RESP_OKAY);
+                    check_transaction_count(2, 2);
+                    check_no_pending();
+                    if (b_stalls !== 5 || r_stalls !== 2)
+                        $fatal(1, "D26_STALL_FAIL B=%0d R=%0d", b_stalls, r_stalls);
+                    $display("D26_CASE_PASS gap=%0d", gap);
+                end
+            endtask
+        // #endregion
+    
+        // #region D27
+        task automatic d27_recover(input bit w_first);
+            begin
+                reset_dut();
+                repeat (2) begin
+                    @(negedge clk);
+                    if ({BVALID, RVALID} !== 2'b00)
+                        $fatal(1, "D27_STALE_RESPONSE");
+                    if ({AWREADY, WREADY, ARREADY} !== 3'b111)
+                        $fatal(1, "D27_NOT_READY");
+                end
+                check_no_pending();
+                check_transaction_count(0, 0);
+
+                read_and_check(8'h00, 32'h0000_0000, RESP_OKAY);
+                read_and_check(8'h04, 32'h0000_0000, RESP_OKAY);
+                read_and_check(8'h08, 32'hA1B2_C3D4, RESP_OKAY);
+                read_and_check(8'h0C, 32'h0000_000F, RESP_OKAY);
+
+                //发起新写
+                if (w_first) send_w(32'hCAFE_BABE, 4'hF);
+                else         send_aw(8'h00);
+
+                repeat (2) begin
+                    @(negedge clk);
+                    if (BVALID !== 1'b0)
+                        $fatal(1, "D27_EARLY_B");
+                end
+
+                if (w_first) send_aw(8'h00);
+                else         send_w(32'hCAFE_BABE, 4'hF);
+                recv_b();
+
+                read_and_check(8'h00, 32'hCAFE_BABE, RESP_OKAY);
+                read_and_check(8'h04, 32'h0000_0000, RESP_OKAY);
+                check_transaction_count(1, 6);
+                check_no_pending();
+            end
+        endtask
+        task automatic test_reset_half(input bit aw_only);
+            begin
+                reset_dut();
+                if (aw_only) send_aw(8'h04);
+                else         send_w(32'hDEAD_BEEF, 4'hF);
+
+                if ({ref_aw_seen, ref_w_seen} !== {aw_only, !aw_only} ||
+                    {uut.aw_full, uut.w_full} !== {aw_only, !aw_only} ||
+                    BVALID !== 1'b0)
+                    $fatal(1, "D27_HALF_SETUP_FAIL");
+
+                $display("D27_HALF_SETUP AW=%b W=%b", ref_aw_seen, ref_w_seen);
+                d27_recover(aw_only);
+                if (aw_only) $display("D27_AW_ONLY_PASS");
+                else         $display("D27_W_ONLY_PASS");
+            end
+        endtask
+        task automatic test_reset_response(input bit is_read);
+            begin
+                reset_dut();
+                if (is_read) begin
+                    axi_write(8'h04, 32'h1122_3344, 4'hF);//使旧响应与复位值有明显差异
+                    @(negedge clk);//只发送AR
+                    ARADDR = 8'h04;
+                    ARPROT = 3'b000;
+                    ARVALID = 1'b1;
+                    RREADY = 1'b0;
+                    @(posedge clk);//AR握手
+                    if ({ARVALID, ARREADY} !== 2'b11)
+                        $fatal(1, "D27_AR_MISSED");
+                    @(negedge clk);
+                    ARVALID = 1'b0;
+                    repeat (2) begin
+                        @(posedge clk);
+                        if ({RVALID, RREADY} !== 2'b10 ||
+                            RDATA !== 32'h1122_3344 || RRESP !== RESP_OKAY ||
+                            ref_r_pending !== 1'b1)
+                            $fatal(1, "D27_R_SETUP_FAIL");
+                    end
+                    $display("D27_R_STALLED data=%h", RDATA);
+                end else begin
+                    fork
+                        send_aw(8'h04);
+                        send_w(32'hDEAD_BEEF, 4'hF);
+                    join
+                    @(posedge clk);  // 写提交
+                    repeat (2) begin
+                        @(posedge clk);
+                        if ({BVALID, BREADY} !== 2'b10 || BRESP !== RESP_OKAY ||
+                            ref_b_pending !== 1'b1 || uut.scratch_q !== 32'hDEAD_BEEF)
+                            $fatal(1, "D27_B_SETUP_FAIL");//检查是否 没有写响应但寄存器已经写入
+                    end
+                    $display("D27_B_STALLED scratch=%h", uut.scratch_q);
+                end
+
+                d27_recover(1'b0);
+                if (is_read) $display("D27_R_RESET_PASS");
+                else         $display("D27_B_RESET_PASS");
+            end
+        endtask
+        // #endregion
+    
+        // #region D28
+            task automatic test_error_isolation;
+                integer k;
+                begin
+                    reset_dut();
+                    axi_write(8'h00, 32'h1357_2468, 4'hF);
+                    axi_write(8'h04, 32'h89AB_CDEF, 4'hF);
+                    axi_write(8'h0C, 32'h0000_0005, 4'h1);
+
+                    for (k = 0; k < 3; k = k + 1) begin
+                        case (k)
+                            0: write_and_check(8'h08, 32'hFFFF_FFFF, 4'h0, RESP_SLVERR);
+                            1: write_and_check(8'h10, 32'hFFFF_FFFF, 4'hF, RESP_SLVERR);
+                            2: write_and_check(8'h01, 32'hFFFF_FFFF, 4'hF, RESP_SLVERR);
+                        endcase
+                        read_and_check(8'h00, 32'h1357_2468, RESP_OKAY);
+                        read_and_check(8'h04, 32'h89AB_CDEF, RESP_OKAY);
+                        read_and_check(8'h08, 32'hA1B2_C3D4, RESP_OKAY);
+                        read_and_check(8'h0C, 32'h0000_000A, RESP_OKAY);
+                    end
+                    check_transaction_count(6, 12);
+                    check_no_pending();
+                    $display("D28_ERROR_ISOLATION_PASS");
+                end
+            endtask
+
+            task automatic test_week4_seed(input integer seed);
+                integer i, aw_d, w_d, b_d, r_d, b0, r0;
+                reg [7:0] addr;
+                reg [31:0] data, rnd;
+                reg [3:0] strb;
+                begin
+                    reset_dut();
+                    $display("D28_START seed=%0d", seed);
+                    rnd = $urandom(seed);
+                    for (i = 0; i < 100; i = i + 1) begin
+                        if (i > 0) rnd = $urandom();
+                        if (i % 5 == 4)
+                            addr = (i % 10 == 4) ? 8'h10 : 8'h01;
+                        else begin
+                            case ($urandom_range(2, 0))
+                                0: addr = 8'h00;
+                                1: addr = 8'h04;
+                                default: addr = 8'h0C;
+                            endcase
+                        end
+                        case (i % 8)
+                            0: data = 32'h0000_0000;
+                            1: data = 32'hFFFF_FFFF;
+                            2: data = 32'hAAAA_AAAA;
+                            3: data = 32'h5555_5555;
+                            default: data = rnd;
+                        endcase
+                        strb = $urandom_range(15, 0);
+                        aw_d = $urandom_range(8, 0);
+                        w_d  = $urandom_range(8, 0);
+                        b_d  = $urandom_range(20, 0);
+                        r_d  = $urandom_range(20, 0);
+                        $display("D28_TX seed=%0d i=%0d addr=%h data=%h strb=%b aw=%0d w=%0d b=%0d r=%0d",
+                                seed, i, addr, data, strb, aw_d, w_d, b_d, r_d);
+
+                        b0 = b_stalls;
+                        r0 = r_stalls;
+                        axi_write(addr, data, strb, aw_d, w_d, b_d);
+                        axi_read(addr, r_d);
+                        if (b_stalls - b0 !== b_d || r_stalls - r0 !== r_d)
+                            $fatal(1, "D28_STALL_FAIL seed=%0d i=%0d", seed, i);
+                    end
+                    check_transaction_count(100, 100);
+                    check_no_pending();
+                    $display("D28_SEED_PASS seed=%0d B_stalls=%0d R_stalls=%0d",
+                            seed, b_stalls, r_stalls);
+                end
+            endtask
+        // #endregion
     // #endregion
-   
     // #region 10.主initial
     initial begin
         clk = 1'b0;
@@ -1416,15 +1642,40 @@ cg_addr_strb cov25 = new();
         // #region D24
         test_wstrb_coverage();
         // #endregion
+        
+        // #region D25
         test_addr_strb_cross();
         $display("ALL_COVERAGE_TESTS_PASS");
+        // #endregion
+        
+        // #region D26
+        test_rw_snapshot(1);
+        test_rw_snapshot(0);
+        test_rw_snapshot(2);
+        $display("D26_CONCURRENCY_PASS");
+        // #endregion
+        
+        // #region D27
+        test_reset_half(1'b1);//只收到AW的复位恢复测试
+        test_reset_half(1'b0);//只收到W的复位恢复测试
+        test_reset_response(1'b0);  // B stalled
+        test_reset_response(1'b1);  // R stalled
+        $display("D27_RESET_RECOVERY_PASS");
+        // #endregion
+
+        // #region D28
+        test_error_isolation();
+        for (integer s = 1; s <= 10; s = s + 1)
+            test_week4_seed(s);
+        $display("D28_REGRESSION_PASS");
+        // #endregion
         $finish;
     end
     // #endregion
     
     // #region 11.全局超时保护
     initial begin
-        #100000;
+        #600000;
         $fatal(1, "TB timeout");
     end
     // #endregion
