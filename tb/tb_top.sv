@@ -595,7 +595,26 @@ module tb_top;
         }
     endgroup
     cg_wstrb strb_cov = new();
+    //D25
+    bit d25_enable = 0;
+    integer d25_samples;
 
+    covergroup cg_addr_strb;
+        option.per_instance = 1;
+
+        cp_addr: coverpoint ref_awaddr {
+            bins ctrl    = {8'h00};
+            bins scratch = {8'h04};
+        }
+
+        cp_mask: coverpoint ref_wstrb {
+            bins masks[] = {[0:15]};
+        }
+
+        addr_x_mask: cross cp_addr, cp_mask;
+    endgroup
+
+cg_addr_strb cov25 = new();
     always @(posedge clk or negedge reset)begin
         if (!reset) begin
             mon_cycle <= 0;
@@ -755,6 +774,12 @@ module tb_top;
             end
             //2.提交写操作
             if(ref_aw_seen && ref_w_seen && !ref_b_pending)begin 
+                if (d25_enable) begin
+                    if (^{ref_awaddr, ref_wstrb} === 1'bx)
+                        $fatal(1, "D25_UNKNOWN");
+                    cov25.sample();
+                    d25_samples = d25_samples + 1;
+                end
                 ref_mask = {{8{ref_wstrb[3]}},
                             {8{ref_wstrb[2]}},
                             {8{ref_wstrb[1]}},
@@ -1264,6 +1289,49 @@ module tb_top;
                 end
             endtask
         // #endregion
+    
+        // #region D25
+            task automatic test_addr_strb_cross;
+            integer i;
+            reg [7:0] addr;
+            begin
+                reset_dut();
+                d25_samples = 0;
+                d25_enable = 1;
+
+                // A: 0..7 -> CTRL, 8..15 -> SCRATCH
+                for (i = 0; i < 16; i = i + 1) begin
+                    addr = (i < 8) ? 8'h00 : 8'h04;
+                    axi_write(addr, 32'h1122_3344, i[3:0], 0, 2);
+                    axi_read(addr);
+                end
+
+                $display("D25_A samples=%0d addr=%0.2f%% mask=%0.2f%% cross=%0.2f%%",
+                        d25_samples, cov25.cp_addr.get_inst_coverage(),
+                        cov25.cp_mask.get_inst_coverage(),
+                        cov25.addr_x_mask.get_inst_coverage());
+                check_transaction_count(16, 16);
+                check_no_pending();
+                if (d25_samples !== 16 || cov25.addr_x_mask.get_inst_coverage() != 50.0)
+                    $fatal(1, "D25_PHASE_A_FAIL");
+
+                // B: reverse the address assignment
+                for (i = 0; i < 16; i = i + 1) begin
+                    addr = (i < 8) ? 8'h04 : 8'h00;
+                    axi_write(addr, 32'hAABB_CCDD, i[3:0], 2, 0);
+                    axi_read(addr);
+                end
+                d25_enable = 0;
+                check_transaction_count(32, 32);
+                check_no_pending();
+                if (d25_samples !== 32 || cov25.addr_x_mask.get_inst_coverage() != 100.0)
+                    $fatal(1, "D25_CROSS_FAIL");
+
+                $display("D25_CROSS_PASS samples=%0d cross=%0.2f%%",
+                        d25_samples, cov25.addr_x_mask.get_inst_coverage());
+            end
+        endtask
+        // #endregion
     // #endregion
    
     // #region 10.主initial
@@ -1347,8 +1415,9 @@ module tb_top;
 
         // #region D24
         test_wstrb_coverage();
-        $display("ALL_COVERAGE_TESTS_PASS");
         // #endregion
+        test_addr_strb_cross();
+        $display("ALL_COVERAGE_TESTS_PASS");
         $finish;
     end
     // #endregion

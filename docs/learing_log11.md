@@ -101,7 +101,7 @@ Seed=2026 随机写读100次
 
 ## 遇到的问题
 
-D24task里面没有加cov_samples = 0;导致在初步统计cov_samples时会报错
+D24task里面没有加cov_samples = 0;导致在初步统计cov_samples时会报错(初始为x，x+1后还是x)
 
 ## 下一步
 
