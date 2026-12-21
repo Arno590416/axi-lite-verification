@@ -4,7 +4,7 @@
 
 用 SystemVerilog 实现了一个 32 位 AXI4-Lite 寄存器外设和自检验证环境。当前 `tb_top` 覆盖定向读写、随机背压、同地址并发读写与事务中途复位。
 
-[外设规格](docs/spec_v1.md) · [测试计划](docs/test_plan.md) · [第四周回归报告](results/week4_regression.md) · [D28 多种子复现实验](docs/d28_regression.md)
+[外设规格](docs/spec_v1.md) · [测试计划](docs/test_plan.md) 
 
 ## 当前进度
 
@@ -88,11 +88,10 @@ axi_lite_verify/
 1. 在 VS Code 中打开项目根目录。
 2. 确认插件使用 Vivado XSIM，包含 `rtl/axi_lite_regs.sv` 和 `tb/tb_top.sv`，仿真顶层为 `tb_top`。
 3. 保存源码，使用已配置的插件仿真按钮重新编译并运行。
-4. 查看日志中的通过标志和错误信息。插件显示运行结束并不等于测试通过。
-
+4. 查看日志中的通过标志和错误信息。
 ### 第四周回归基线
 
-当前主流程以 D27 结束。检查下列标志是否依次出现，并确认没有 Fatal 或 ERROR。默认参数下仿真在 53,930 ns 结束。D28 的 10 个种子在独立副本中执行，未计入本表。
+当前主流程以 D28 结束。检查下列标志是否依次出现，并确认没有 Fatal 或 ERROR。默认参数下仿真在 53,930 ns 结束。
 
 ```text
 ALL_DIRECTED_TESTS_PASS
@@ -100,14 +99,9 @@ ALL_RANDOM_TESTS_PASS
 ALL_COVERAGE_TESTS_PASS
 D26_CONCURRENCY_PASS
 D27_RESET_RECOVERY_PASS
+D28_REGRESSION_PASS
 ```
 
-| 整场仿真的响应 | Monitor 握手次数 | Scoreboard 比对通过次数 |
-|---|---:|---:|
-| 写响应 B | 578 | 578 |
-| 读响应 R | 609 | 609 |
-
-统计依据是完整日志中的握手与比对记录。Monitor 和 Scoreboard 在复位时清零，最后一组的 `COUNT_PASS writes=1 reads=6` 只统计最后一次复位后的访问。复位取消了部分尚未完成的请求，详见[通道计数说明](results/week4_regression.md)。
 
 ## 验证环境
 

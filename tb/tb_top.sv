@@ -655,6 +655,52 @@ cg_addr_strb cov25 = new();
         end
     end 
     // #endregion
+    reg aw_held, w_held, ar_held;
+    reg [10:0] saved_aw, saved_ar;
+    reg [35:0] saved_w;
+    integer aw_stalls, w_stalls, ar_stalls;
+    
+    always @(posedge clk or negedge reset) begin
+        if (!reset) begin
+            aw_held <= 0;
+            w_held  <= 0;
+            ar_held <= 0;
+            aw_stalls <= 0;
+            w_stalls  <= 0;
+            ar_stalls <= 0;
+        end else begin
+            if (aw_held && (AWVALID !== 1'b1 || {AWADDR, AWPROT} !== saved_aw))
+                $fatal(1, "AW_HOLD_FAIL cycle=%0d", mon_cycle);
+            // if (w_held && (WVALID !== 1'b1 || {WDATA, WSTRB} !== saved_w))
+            //     $fatal(1, "W_HOLD_FAIL cycle=%0d", mon_cycle);
+            if (ar_held && (ARVALID !== 1'b1 || {ARADDR, ARPROT} !== saved_ar))
+                $fatal(1, "AR_HOLD_FAIL cycle=%0d", mon_cycle);
+
+            aw_held <= (AWVALID === 1'b1 && AWREADY === 1'b0);
+            w_held  <= (WVALID  === 1'b1 && WREADY  === 1'b0);
+            ar_held <= (ARVALID === 1'b1 && ARREADY === 1'b0);
+
+            if (AWVALID === 1'b1 && AWREADY === 1'b0) begin
+                saved_aw <= {AWADDR, AWPROT};
+                aw_stalls <= aw_stalls + 1;
+            end
+            if (WVALID === 1'b1 && WREADY === 1'b0) begin
+                saved_w <= {WDATA, WSTRB};
+                w_stalls <= w_stalls + 1;
+            end
+            if (ARVALID === 1'b1 && ARREADY === 1'b0) begin
+                saved_ar <= {ARADDR, ARPROT};
+                ar_stalls <= ar_stalls + 1;
+            end
+        end
+    end
+    a_w_hold: assert property (
+        @(posedge clk) 
+        disable iff (!reset)
+        (WVALID && !WREADY) |=> (WVALID && $stable({WDATA, WSTRB}))
+    ) else $fatal(1,
+     "SVA_W_HOLD_FAIL cycle=%0d", mon_cycle);
+
     integer b_stalls,r_stalls;
     reg b_held;
     reg r_held;
@@ -1559,6 +1605,81 @@ cg_addr_strb cov25 = new();
                 end
             endtask
         // #endregion
+    
+        // #region D29
+            task automatic test_five_channel_hold(input integer fault = 0);
+                begin
+                    reset_dut();
+                    $display("D29_START fault=%0d", fault);
+
+                    // 第一批事务把响应保留在DUT中
+                    @(negedge clk);
+                    AWADDR = 8'h04; AWPROT = 0; AWVALID = 1;
+                    WDATA = 32'h1122_3344; WSTRB = 4'hF; WVALID = 1;
+                    ARADDR = 8'h08; ARPROT = 0; ARVALID = 1;
+                    BREADY = 0; RREADY = 0;
+                    @(posedge clk);
+                    if ({AWREADY, WREADY, ARREADY} !== 3'b111)
+                        $fatal(1, "D29_FIRST_NOT_ACCEPTED");
+                    @(negedge clk);
+                    AWVALID = 0; WVALID = 0; ARVALID = 0;
+
+                    // 第二批事务被DUT阻塞
+                    @(negedge clk);
+                    AWADDR = 8'h00; AWVALID = 1;
+                    WDATA = 32'hAABB_CCDD; WSTRB = 4'h5; WVALID = 1;
+                    ARADDR = 8'h04; ARVALID = 1;
+                    repeat (2) begin
+                        @(posedge clk);
+                        if ({AWVALID, WVALID, ARVALID, BVALID, RVALID} !== 5'b11111 ||
+                            {AWREADY, WREADY, ARREADY, BREADY, RREADY} !== 5'b00000)
+                            $fatal(1, "D29_STALL_NOT_HIT");
+                        $display("D29_ALL_STALLED cycle=%0d", mon_cycle);
+                    end
+
+                    // 第一批的BR上升沿握手，同时AW,W,AR置1，于下一拍上升沿释放背压
+                    @(negedge clk);
+                    BREADY = 1; RREADY = 1;
+                    @(posedge clk);
+                    if ({BVALID, RVALID, AWREADY, WREADY, ARREADY} !== 5'b11000)
+                        $fatal(1, "D29_FIRST_RESPONSE_FAIL");
+
+                    // 可选的负测试：在下一个上升沿握手之前破坏一个被阻塞的请求。
+                    @(negedge clk);
+                    case (fault)
+                        0: ;
+                        1: AWPROT[0] = ~AWPROT[0];
+                        2: WDATA[0]  = ~WDATA[0];
+                        3: ARADDR[2] = ~ARADDR[2];
+                        default: $fatal(1, "D29_BAD_FAULT");
+                    endcase
+                    @(posedge clk);//三通道握手
+                    if ({AWREADY, WREADY, ARREADY} !== 3'b111)
+                        $fatal(1, "D29_SECOND_NOT_ACCEPTED");
+                    @(negedge clk);
+                    AWVALID = 0; WVALID = 0; ARVALID = 0;
+                    if (fault != 0) $fatal(1, "D29_CHECKER_MISSED fault=%0d", fault);
+
+                    // R握手时BVALID被置1，下一拍B握手
+                    @(posedge clk);
+                    if ({RVALID, RREADY} !== 2'b11) $fatal(1, "D29_SECOND_R_MISSED");
+                    @(posedge clk);
+                    if ({BVALID, BREADY} !== 2'b11) $fatal(1, "D29_SECOND_B_MISSED");
+                    @(negedge clk);
+                    BREADY = 0; RREADY = 0;
+                    read_and_check(8'h00, 32'h00BB_00DD, RESP_OKAY);
+                    check_transaction_count(2, 3);
+                    check_no_pending();
+                    $display("D29_STALLS AW=%0d W=%0d AR=%0d B=%0d R=%0d",
+                            aw_stalls, w_stalls, ar_stalls, b_stalls, r_stalls);
+                    if (aw_stalls !== 3 || w_stalls !== 3 || ar_stalls !== 3 ||
+                        b_stalls !== 2 || r_stalls !== 3)
+                        $fatal(1, "D29_COUNT_FAIL");
+                    $display("D29_FIVE_CHANNEL_PASS");
+                end
+            endtask
+        // #endregion
+    
     // #endregion
     // #region 10.主initial
     initial begin
@@ -1668,6 +1789,10 @@ cg_addr_strb cov25 = new();
         for (integer s = 1; s <= 10; s = s + 1)
             test_week4_seed(s);
         $display("D28_REGRESSION_PASS");
+        // #endregion
+
+        // #region D29
+            test_five_channel_hold(0);
         // #endregion
         $finish;
     end
