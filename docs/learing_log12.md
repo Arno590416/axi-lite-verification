@@ -19,8 +19,8 @@
 - cross 
 ``` verilog
     covergroup cg_addr_strb;
-        option.per_instance = 1;
-        //放在ref model的写操作提交里面，采样时可以确保数据和地址属于同一笔写事务
+        option.per_instance = 1;//为每个cg实例单独记、报告覆盖率
+        //放在ref model的写操作提交而不是D24的monitor里面，采样时可以确保数据和地址属于同一笔写事务
         // 地址覆盖点
         cp_addr: coverpoint ref_awaddr {
             bins ctrl    = {8'h00};

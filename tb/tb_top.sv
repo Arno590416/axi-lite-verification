@@ -614,7 +614,7 @@ module tb_top;
         addr_x_mask: cross cp_addr, cp_mask;
     endgroup
 
-cg_addr_strb cov25 = new();
+    cg_addr_strb cov25 = new();
     always @(posedge clk or negedge reset)begin
         if (!reset) begin
             mon_cycle <= 0;
@@ -1272,7 +1272,7 @@ cg_addr_strb cov25 = new();
             endtask
         // #endregion
 
-        // #region D23
+        // #region D23 Test
             task automatic test_random_timing(input integer seed,input integer n);
                 integer i,aw_d,w_d,b_d,r_d;
                 integer b_before,r_before;
@@ -1304,7 +1304,7 @@ cg_addr_strb cov25 = new();
             endtask
         // #endregion
 
-        // #region D24
+        // #region D24 Test
             task automatic test_wstrb_coverage;
                 integer i,added;
                 begin
@@ -1336,7 +1336,7 @@ cg_addr_strb cov25 = new();
             endtask
         // #endregion
     
-        // #region D25
+        // #region D25 Test
             task automatic test_addr_strb_cross;
             integer i;
             reg [7:0] addr;
@@ -1379,7 +1379,7 @@ cg_addr_strb cov25 = new();
         endtask
         // #endregion
     
-        // #region D26
+        // #region D26 Test
             task automatic test_rw_snapshot(input integer gap);
                 reg [31:0] expected;
                 begin
@@ -1429,7 +1429,7 @@ cg_addr_strb cov25 = new();
             endtask
         // #endregion
     
-        // #region D27
+        // #region D27 Test
         task automatic d27_recover(input bit w_first);
             begin
                 reset_dut();
@@ -1530,7 +1530,7 @@ cg_addr_strb cov25 = new();
         endtask
         // #endregion
     
-        // #region D28
+        // #region D28 Test
             task automatic test_error_isolation;
                 integer k;
                 begin
@@ -1606,7 +1606,7 @@ cg_addr_strb cov25 = new();
             endtask
         // #endregion
     
-        // #region D29
+        // #region D29 Test
             task automatic test_five_channel_hold(input integer fault = 0);
                 begin
                     reset_dut();
@@ -1679,7 +1679,299 @@ cg_addr_strb cov25 = new();
                 end
             endtask
         // #endregion
+
+        // #region D30 Test
+            wire signed [31:0] aw_out = mon_aw_count - mon_b_count;
+            wire signed [31:0] w_out  = mon_w_count  - mon_b_count;
+            wire signed [31:0] ar_out = mon_ar_count - mon_r_count;
+
+            bit d30_armed = 0;
+            bit pair_prev;//是否上一个周期有AW/W同时握手
+
+            always @(posedge clk or negedge reset) begin
+                if (!reset) begin
+                    d30_armed <= 1;
+                    pair_prev <= 0;
+                end else if (d30_armed) begin
+                    if ($isunknown({AWVALID, AWREADY, WVALID, WREADY,
+                                    BVALID, BREADY, ARVALID, ARREADY, RVALID, RREADY}))
+                        $fatal(1, "D30_CTRL_X cycle=%0d", mon_cycle);
+                    if (AWVALID && $isunknown({AWADDR, AWPROT}))
+                        $fatal(1, "D30_AW_X cycle=%0d", mon_cycle);
+                    if (WVALID && $isunknown({WDATA, WSTRB}))
+                        $fatal(1, "D30_W_X cycle=%0d", mon_cycle);
+                    if (BVALID && $isunknown(BRESP))
+                        $fatal(1, "D30_B_X cycle=%0d", mon_cycle);
+                    if (ARVALID && $isunknown({ARADDR, ARPROT}))
+                        $fatal(1, "D30_AR_X cycle=%0d", mon_cycle);
+                    if (RVALID && $isunknown({RDATA, RRESP}))
+                        $fatal(1, "D30_R_X cycle=%0d", mon_cycle);
+
+                    if (BVALID && (aw_out !== 1 || w_out !== 1))
+                        $fatal(1, "D30_B_CAUSE cycle=%0d AW=%0d W=%0d",
+                            mon_cycle, aw_out, w_out);
+                    if (RVALID && ar_out !== 1)
+                        $fatal(1, "D30_R_CAUSE cycle=%0d AR=%0d", mon_cycle, ar_out);
+
+                    // 检查AW/W同时握手的情况
+                    pair_prev <= (aw_out == 1 && w_out == 1);
+                    if (BVALID && !pair_prev)
+                        $fatal(1, "D30_B_BEFORE_COMMIT cycle=%0d", mon_cycle);
+                    if (AWVALID && AWREADY && aw_out !== 0)
+                        $fatal(1, "D30_AW_BUSY cycle=%0d", mon_cycle);
+                    if (WVALID && WREADY && w_out !== 0)
+                        $fatal(1, "D30_W_BUSY cycle=%0d", mon_cycle);
+                    if (ARVALID && ARREADY && ar_out !== 0)
+                        $fatal(1, "D30_AR_BUSY cycle=%0d", mon_cycle);
+                end
+            end
+            task automatic d30_check_empty;
+                begin
+                    if (aw_out !== 0 || w_out !== 0 || ar_out !== 0 ||
+                        {BVALID, RVALID} !== 2'b00)
+                        $fatal(1, "D30_NOT_EMPTY AW=%0d W=%0d AR=%0d BVALID=%b RVALID=%b",
+                            aw_out, w_out, ar_out, BVALID, RVALID);
+                    check_no_pending();
+                end
+            endtask
+
+            task automatic test_response_accounting(input integer fault = 0);
+                begin
+                    reset_dut();
+                    $display("D30_START fault=%0d", fault);
+                    send_aw(8'h04);
+                    if (aw_out !== 1 || w_out !== 0 || ar_out !== 0)
+                        $fatal(1, "D30_AW_ONLY_FAIL");
+
+                    if (fault == 1) force BVALID = 1'b0;  // suppress B
+                    if (fault == 2) force BVALID = 1'b1;  // no W yet
+                    send_w(32'hAABB_CCDD, 4'hF);
+                    if (aw_out !== 1 || w_out !== 1)
+                        $fatal(1, "D30_PAIR_FAIL");
+
+                    recv_b(3);
+                    if (fault != 0) begin
+                        release BVALID;
+                        $fatal(1, "D30_CHECKER_MISSED fault=%0d", fault);
+                    end
+                    axi_read(8'h04, 3);
+                    repeat (2) @(negedge clk);
+                    check_transaction_count(1, 1);
+                    d30_check_empty();
+                    $display("D30_ACCOUNTING_PASS AW=%0d W=%0d B=%0d AR=%0d R=%0d",
+                            mon_aw_count, mon_w_count, mon_b_count, mon_ar_count, mon_r_count);
+                end
+endtask
+        // #endregion
     
+        // #region D31 Test
+            bit [31:0] c31 [0:96];//两态bit数组 统计97个覆盖项命中次数
+            bit [31:0] n31_b,n31_r;//所有仿真完成的写事务数和读事务数
+            integer t31_aw,t31_w,wait31_b,wait31_r;//写事务的AW握手周期和W握手周期，单笔B响应等待周期，单笔R响应等待周期
+            logic [7:0] a31_w,a31_r;//已握手的写地址和读地址
+            logic [3:0] s31;//已握手的写字节使能
+            logic [31:0] d31;//已握手的写数据
+            bit seen31_aw,seen31_w;//写事务的AW握手和W握手是否已发生
+            bit pair31_b,pair31_r,same31,old31;//并发事务是否还在等待B/R完成，并发地址是否相同，是否满足同拍提交读旧值的采样条件
+            logic [31:0] snap31,flags31,scratch31;//保存写入前旧值，flags预期值，scratch预期值
+
+            task automatic hit31(input integer k);
+                c31[k]=c31[k]+1;
+            endtask
+            //地址分类
+            function automatic integer addr31(input logic [7:0] a);
+                case (a)
+                    8'h00: addr31 = 0;
+                    8'h04: addr31 = 1;
+                    8'h08: addr31 = 2;
+                    8'h0C: addr31 = 3;
+                    default: addr31 = (a[1:0] == 0) ? 4 : 5;
+                endcase
+            endfunction
+            //背压分类
+            function automatic integer stall31(input integer n);
+                if(n == 0) stall31 = 0;
+                else if (n == 1) stall31 = 1;
+                else if (n <= 5) stall31 = 2;
+                else if (n <= 20) stall31 = 3;
+                else stall31 = -1;
+            endfunction
+            //B握手期间统计
+            task automatic write31;
+                integer a, ord, st;
+                logic [31:0] mask;
+                begin 
+                    if (!seen31_aw || !seen31_w) $fatal(1,"D31_NO_PAIR");
+                    a = addr31(a31_w);
+                    ord = (t31_aw < t31_w) ? 0 : (t31_w<t31_aw) ? 1:2;
+                    st = stall31(wait31_b);
+                    mask = {{8{s31[3]}}, {8{s31[2]}}, {8{s31[1]}}, {8{s31[0]}}};
+                    n31_b++;
+                    hit31(a);
+                    hit31(31 + ord);
+                    hit31(34 + (BRESP == RESP_SLVERR));
+                    if (st >=0) begin
+                        hit31(38 + st);
+                        hit31(53 + 4*ord +st);
+                    end
+                    if (a< 2&& BRESP == RESP_OKAY) begin
+                        hit31(12 + s31);
+                        hit31(65 + 16*a + s31);
+                        if (a == 1)
+                            scratch31 = (scratch31 & ~mask) | (d31 & mask);
+                    end
+                    if (a == 3 && BRESP == RESP_OKAY) begin
+                        if(|(flags31 & d31 & mask)) hit31(28);
+                        if(d31 == 0 && |(flags31 & mask)) hit31(29);
+                        if(|(flags31 & d31 & ~mask)) hit31(30);
+                        flags31 = flags31 & ~(d31&mask);
+                    end
+                    seen31_aw = 0;
+                    seen31_w = 0;
+                    wait31_b = 0;
+                end
+            endtask
+            always @(posedge clk or negedge reset) begin:monitor31
+                integer st;
+                if(!reset) begin
+                    if(seen31_aw && !seen31_w) hit31(46);
+                    if(seen31_w && !seen31_aw) hit31(47);
+                    if(wait31_b > 0) hit31(48);
+                    if(wait31_r > 0) hit31(49);
+                    seen31_aw = 0;
+                    seen31_w = 0;
+                    wait31_b = 0;
+                    wait31_r = 0;
+                    pair31_b = 0;
+                    pair31_r = 0;
+                    flags31 = 32'hF;
+                    scratch31 = 32'h0;
+                end else if (d30_armed) begin
+                    if(AWVALID && AWREADY) begin
+                        a31_w = AWADDR;
+                        t31_aw = mon_cycle;
+                        seen31_aw = 1;
+                    end
+                    if(WVALID && WREADY) begin
+                        d31 = WDATA;
+                        s31 = WSTRB;
+                        t31_w = mon_cycle;
+                        seen31_w = 1;
+                    end
+                    if(ARVALID && ARREADY) begin
+                        a31_r = ARADDR;
+                        if(seen31_aw && !pair31_b && !pair31_r) begin
+                            pair31_b = 1;
+                            pair31_r = 1;
+                            same31 = (a31_w == ARADDR);
+                            snap31 = scratch31;
+                            old31 = same31 && ARADDR == 8'h04 &&
+                                aw_out == 1 && w_out == 1 && !BVALID &&
+                                s31 == 4'hF && d31 != snap31;
+                        end
+                    end
+                    if(BVALID && !BREADY) wait31_b++;
+                    if(RVALID && !RREADY) wait31_r++;
+                    if(BVALID && BREADY) begin
+                        write31();
+                        if(pair31_b) begin
+                            pair31_b = 0;
+                            if(!pair31_r) begin
+                                hit31(same31 ? 50 : 51);
+                                if(old31) hit31(52);
+                            end
+                        end
+                    end
+                    if(RVALID && RREADY) begin
+                        n31_r++;
+                        hit31(6 + addr31(a31_r));
+                        hit31(36 + (RRESP == RESP_SLVERR));
+                        st = stall31(wait31_r);
+                        if(st >= 0) hit31(42 + st);
+                        wait31_r = 0;
+                        if(pair31_r) begin
+                            pair31_r = 0;
+                            if(old31 && (RDATA !== snap31 || RRESP !== RESP_OKAY))
+                                $fatal(1,"D31_OLD_VALUE_FAIL");
+                            if(!pair31_b) begin
+                                hit31(same31 ? 50 : 51);
+                                if(old31) hit31(52);
+                            end
+                        end
+                    end
+                end
+            end
+            //报告
+            task automatic report31;
+                integer fd, i, base, cross12, cross32;
+                string addr[0:5], ord[0:2], st[0:3], label31[0:96];
+                begin
+                    addr[0]="CTRL"; addr[1]="SCRATCH"; addr[2]="ID";
+                    addr[3]="FLAGS"; addr[4]="UNMAPPED"; addr[5]="UNALIGNED";
+                    ord[0]="AW_FIRST"; ord[1]="W_FIRST"; ord[2]="SAME_CYCLE";
+                    st[0]="0"; st[1]="1"; st[2]="2_5"; st[3]="6_20";
+                    for (i=0; i<6; i++) begin
+                        label31[i]   = {"WRITE_",addr[i]};
+                        label31[6+i] = {"READ_",addr[i]};
+                    end
+                    for (i=0; i<16; i++)
+                        label31[12+i] = $sformatf("RW_WSTRB_%04b",i[3:0]);
+                    label31[28]="W1C_CLEAR"; label31[29]="W1C_ZERO_HOLD";
+                    label31[30]="W1C_MASKED";
+                    for (i=0; i<3; i++) label31[31+i]=ord[i];
+                    label31[34]="B_OKAY"; label31[35]="B_SLVERR";
+                    label31[36]="R_OKAY"; label31[37]="R_SLVERR";
+                    for (i=0; i<4; i++) begin
+                        label31[38+i]={"B_STALL_",st[i]};
+                        label31[42+i]={"R_STALL_",st[i]};
+                    end
+                    label31[46]="RESET_AW_ONLY"; label31[47]="RESET_W_ONLY";
+                    label31[48]="RESET_B_WAIT"; label31[49]="RESET_R_WAIT";
+                    label31[50]="RW_SAME"; label31[51]="RW_DIFFERENT";
+                    label31[52]="COMMIT_READ_OLD";
+                    for (i=0; i<12; i++)
+                        label31[53+i]={ord[i/4],"_X_B_",st[i%4]};
+                    for (i=0; i<32; i++)
+                        label31[65+i]=$sformatf("%s_X_WSTRB_%04b",addr[i/16],i[3:0]);
+
+                    fd = $fopen("D:/axi_lite_verify/results/coverage.txt","w");
+                    if (fd == 0) $fatal(1, "D31_FILE_OPEN_FAIL");
+                    base=0; cross12=0; cross32=0;
+                    $fdisplay(fd,"D31 v1 | completed B=%0d R=%0d",n31_b,n31_r);
+                    for (i=0; i<97; i++) begin
+                        if (i==0)  $fdisplay(fd,"[BASE]");
+                        if (i==53) $fdisplay(fd,"[ORDER x B_STALL]");
+                        if (i==65) $fdisplay(fd,"[RW x WSTRB]");
+                        $fdisplay(fd,"%02d %s hits=%0d",i,label31[i],c31[i]);
+                        if (c31[i] != 0) begin
+                            if (i<53) base++;
+                            else if (i<65) cross12++;
+                            else cross32++;
+                        end
+                    end
+                    $fdisplay(fd,"BASE=%0d/53 ORDER_B=%0d/12 RW_STRB=%0d/32",base,cross12,cross32);
+                    $fclose(fd);
+                    $display("D31_REPORT BASE=%0d/53 ORDER_B=%0d/12 RW_STRB=%0d/32 B=%0d R=%0d",
+                            base,cross12,cross32,n31_b,n31_r);
+                end
+            endtask
+        // #endregion
+    
+        // #region D32 Test
+            task automatic test_d32_w_reset;
+                int unsigned hits_before;
+                begin
+                    //保存测试前的命中次数
+                    hits_before = c31[47];
+                    //复用D27的复位测试
+                    test_reset_half(1'b0);
+                    //检查D31覆盖率是否增加
+                    if(c31[47] !== hits_before + 1)
+                        $fatal(1,"D32_T16_FAIL before=%0d after=%0d",hits_before,c31[47]);
+                    $display("D32_T16_PASS RESET_W_ONLY before=%0d after=%0d",hits_before,c31[47]);
+                end
+            endtask
+        // #endregion
     // #endregion
     // #region 10.主initial
     initial begin
@@ -1700,53 +1992,53 @@ cg_addr_strb cov25 = new();
         $display("==============================");
         $display("DIRECTED REGRESSION START");
         $display("==============================");
-        // #region D9
+        // #region D9 实现复位
             test_reset;
         // #endregion
             
-        // #region D10
+        // #region D10 读通道实现
             test_read;
         // #endregion
 
-        // #region D11
+        // #region D11 写地址&数据实现
             test_aw_w_order;
-        // #endregion
+        // #endregion 
 
-        // #region D12
+        // #region D12 写提交和B响应实现
             test_write;
         // #endregion
 
-        // #region D13
+        // #region D13 写通道完善
             test_register_features;
         // #endregion
 
-        // #region D15
+        // #region D15 写通道独立延时
             test_write_delay;
         // #endregion
 
-        // #region D16
+        // #region D16 复位参数化与读超时
             test_recovery;
         // #endregion
 
-        // #region D17
+        // #region D17 Monitor
             test_monitor;    
         // #endregion 
         
-        // #region D18
+        // #region D18 Reference Model
             test_reference_model();
         // #endregion
 
-        // #region D19
+        // #region D19 Scoreboard
             test_scoreboard();
         // #endregion
 
-        // #region D20
+        // #region D20 Driver与Scoreboard解耦
             test_driver(); 
         // #endregion
         $display("==============================");
         $display("ALL_DIRECTED_TESTS_PASS");
         $display("==============================");
-        // #region D22
+        // #region D22 随机激励
         $display("==============================");
         $display("RANDOM REGRESSION START");
         $display("==============================");
@@ -1755,44 +2047,53 @@ cg_addr_strb cov25 = new();
         test_random_scratch(2027, 100);//验证不同种子产生不同序列
         // #endregion
 
-        // #region D23
+        // #region D23 随即时序
         test_random_timing(2028, 100);
         $display("ALL_RANDOM_TESTS_PASS");
         // #endregion
 
-        // #region D24
+        // #region D24 功能覆盖
         test_wstrb_coverage();
         // #endregion
         
-        // #region D25
+        // #region D25 交叉覆盖
         test_addr_strb_cross();
         $display("ALL_COVERAGE_TESTS_PASS");
         // #endregion
         
-        // #region D26
+        // #region D26 并发读写
         test_rw_snapshot(1);
         test_rw_snapshot(0);
         test_rw_snapshot(2);
         $display("D26_CONCURRENCY_PASS");
         // #endregion
         
-        // #region D27
+        // #region D27 中途复位
         test_reset_half(1'b1);//只收到AW的复位恢复测试
-        test_reset_half(1'b0);//只收到W的复位恢复测试
+        test_d32_w_reset();//D32覆盖率检查
         test_reset_response(1'b0);  // B stalled
         test_reset_response(1'b1);  // R stalled
         $display("D27_RESET_RECOVERY_PASS");
         // #endregion
 
-        // #region D28
+        // #region D28 错误写入隔离测试与多种子回归
         test_error_isolation();
         for (integer s = 1; s <= 10; s = s + 1)
             test_week4_seed(s);
         $display("D28_REGRESSION_PASS");
         // #endregion
 
-        // #region D29
+        // #region D29 五通道协议稳定性检查与初识SVA
             test_five_channel_hold(0);
+        // #endregion
+
+        // #region D30 事务计数与响应-请求检查
+            d30_check_empty();
+            test_response_accounting(0);
+        // #endregion
+        
+        // #region D31 功能覆盖率统计
+            report31(); 
         // #endregion
         $finish;
     end
